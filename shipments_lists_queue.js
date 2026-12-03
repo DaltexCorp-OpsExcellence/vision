@@ -64,12 +64,15 @@ function mount(body,ctx){
     clear(list);list.appendChild(mk('div','sv2q-empty','Loading…'));
     var qq=sb.from('shipment_list_queue').select('id,list_key,product_id,value,container_number,status,submit_count,resolved_value,resolution_note,created_at,last_submitted_at')
       .eq('status',st.status);
-    if(ctx.args&&ctx.args.product)qq=qq.eq('product_id',ctx.args.product);
+    /* 2026-12-03 shared_dest_ports: destination-port suggestions from every product show in every product's queue */
+    if(ctx.args&&ctx.args.product)qq=qq.or('product_id.eq.'+ctx.args.product+',list_key.eq.receiving_port');
     Promise.resolve(qq.order(st.status==='pending'?'created_at':'resolved_at',{ascending:st.status==='pending'}).limit(500)).then(function(r){
       if(r.error)throw r.error;st.items=r.data||[];
       var need={};st.items.forEach(function(i){need[i.list_key+'|'+i.product_id]=i;});
       var keys=Object.keys(need).filter(function(k){return !st.lists[k];});
       return Promise.all(keys.map(function(k){var i=need[k];
+        if(i.list_key==='receiving_port')return Promise.resolve(sb.from('shipment_list_values').select('value').eq('list_key','receiving_port').is('product_id',null).eq('active',true).order('value'))
+          .then(function(x){st.lists[k]=(x&&!x.error&&x.data)?x.data.map(function(v){return v.value;}):[];});
         if(REFP[i.product_id])return Promise.resolve(sb.from('ref_options').select('code,label_ar,label_en').eq('product_id',i.product_id).eq('list_key',i.list_key).eq('active',true).order('sort_order'))
           .then(function(x){st.lists[k]=(x&&!x.error&&x.data)?x.data.map(function(v){return v.label_ar;}):[];});
         return Promise.resolve(sb.from('shipment_list_values').select('value').eq('list_key',i.list_key).eq('product_id',i.product_id).eq('active',true).order('value'))
@@ -119,6 +122,7 @@ function mount(body,ctx){
       dirty=true;delete st.lists[it.list_key+'|'+it.product_id];
       var d=(r&&r.data)||{},n=+d.lines_updated||0,cn=d.container||it.container_number||'';
       var upd=n>0?' Updated '+n+' line'+(n===1?'':'s')+' on container '+cn+'.':'';   /* 2026-11-26: Potatoes / Other crops too (DB pt_oc) */
+      if(action==='approve'&&it.list_key==='receiving_port'){st.msg={ok:true,text:'Added to the shared Destination ports list (all products)'+(d.value?' as “'+d.value+'”':'')+'.'+upd};load();return;}
       if(action==='approve'&&REFP[it.product_id]){st.msg={ok:true,text:'Added to the '+(PNAME[it.product_id]||it.product_id)+' list'+(d.value?' as “'+d.value+'”':'')+'.'+upd};load();return;}
       st.msg={ok:true,text:(action==='approve'?(value?'Added to the list as “'+value+'”. The typed spelling is kept as a spelling match.':'Added to the list.'):action==='merge'?'Merged as another spelling.':'Rejected.')+upd};load();
       if(action==='approve')jdeNote(it,value||it.value);
