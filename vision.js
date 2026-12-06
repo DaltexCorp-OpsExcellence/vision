@@ -4,6 +4,8 @@
    (staging's deploy also runs it). This file must be byte-identical on staging and prod. */
 var useState = React.useState;
 var ce = React.createElement;
+/* Rejection flow (rejection.js): ON only when index.html sets REJECT_FLOW_ENABLED (staging). */
+function vrOn(){return !!(window.VisionReject&&window.VisionReject.on());}
 /* Pivots line (Potatoes): everything potato-specific lives in pivots.js (window.Pivots).
    PIVOTS(crop) returns that module for potatoes only — for every orchards product it is null,
    so orchards code paths below are unchanged. */
@@ -660,6 +662,10 @@ function InspectionForm(props){
   /* a recovered NEW-inspection draft brings its header back too — trace codes, decision, lock, carton/sticker fields (were reset to defaults) */
   var strace=useState((function(){var r=normTC(batch&&batch.traceCodes?batch.traceCodes:(batch&&batch.traceCode?[batch.traceCode]:(_d.traceCodes||[])));return r.length?r:[{code:'',variety:null}];})()); var traceCodes=strace[0]; var setTraceCodes=strace[1];
   var sdec=useState(batch?batch.decision:(_d.decision||'')); var decision=sdec[0]; var setDecision=sdec[1];
+  /* Rejection flow: reason + evidence panel value, confirm dialog, and the value captured for the post-save submit */
+  var sRejVal=useState(function(){return vrOn()?window.VisionReject.emptyValue():null;}); var rejVal=sRejVal[0]; var setRejVal=sRejVal[1];
+  var sRejAsk=useState(false); var rejAsk=sRejAsk[0]; var setRejAsk=sRejAsk[1];
+  var rejConfirmedRef=React.useRef(false); var rejPendingRef=React.useRef(null);
   /* A board decision (SA / SR) and a pending escalation survive an inspector edit — only an A or R
      the inspector picks changes the status (was: anything but R saved as 'Accepted'). */
   function decisionStatus(){if(decision==='SA')return 'Special Accept';if(decision==='SR')return 'Special Reject';if(decision==='R'&&batch&&batch.status==='Escalated')return 'Escalated';return decision==='R'?'Rejected':'Accepted';}
@@ -693,6 +699,8 @@ function InspectionForm(props){
   /* Upload a sticker image file to Supabase Storage and return the public URL */
   function uploadStickerToStorage(file, inspectionId, callback) {
     setStickerUploading(true);
+    /* Rejection-flow rollout: shrink sticker photos (2048px, q0.85) before upload — keeps GGN/trace digits sharp */
+    if(vrOn()&&file&&!file.__vrDone){window.VisionReject.compress(file,window.VisionReject.STICKER).then(function(f){try{f.__vrDone=true;}catch(e){}uploadStickerToStorage(f,inspectionId,callback);});return;}
     var ext = (file.type||'').split('/')[1]||'jpg';
     ext = ext.replace('jpeg','jpg');
     /* Use inspectionId if available, otherwise a timestamp-based name */
@@ -1038,6 +1046,9 @@ function InspectionForm(props){
        nothing to validate here (no typed label). */
     if(!variety.trim()) errs.push('Variety');
     if(!decision) errs.push('Decision \u2014 Accept or Reject must be selected');
+    var _rejId=batch?batch.id:(sGrpSession[0]||null);
+    var _needRej=vrOn()&&window.VisionReject.needsPanel(_rejId?{id:_rejId}:null,decision);
+    if(_needRej) window.VisionReject.panelErrors(rejVal,cropId).forEach(function(e){errs.push(e);});
     /* Line clearance must be answered explicitly — unanswered items used to be saved as 'Compliant'. */
     if(CLEARANCE_ITEMS.some(function(_,i){var v=clearance['c'+i];return v!=='Compliant'&&v!=='Non-Compliant';})) errs.push('Line clearance \u2014 mark every item Compliant or Non-Compliant');
     /* ── DUPLICATE PALLET LABEL BLOCK (session-scoped, all products) ──────────
@@ -1068,7 +1079,7 @@ function InspectionForm(props){
       try {
         var fieldKeyMap={'Line clearance \u2014 mark every item Compliant or Non-Compliant':'clearance','LOT No':'lot','Variety':'variety','Decision \u2014 Accept or Reject must be selected':'decision','Pallet label required for all pallets (e.g. P-4471)':'__pallet__','All trace codes must be assigned V1, V2 or Both in a mixed variety session':'traceCodes'};
         var isDupErr=errs[0].indexOf('Duplicate pallet number')===0;
-        var firstKey=isDupErr?'__dup__':(fieldKeyMap[errs[0]]||'');
+        var firstKey=isDupErr?'__dup__':(errs[0].indexOf('Rejection')===0?'rejection':(fieldKeyMap[errs[0]]||''));
         if(firstKey){
           var el=null;
           if(firstKey==='__dup__'){
@@ -1095,6 +1106,8 @@ function InspectionForm(props){
       } catch(e){ /* DOM access shouldn't block validation */ }
       return;
     }
+    /* Rejection flow: confirm the rejection (who gets emailed) once before saving */
+    if(_needRej&&!rejConfirmedRef.current){setRejAsk(true);return;}
     /* Season guard — saving into a season that isn't the current active one prompts once.
        (Saves follow the VIEWED season; this catches an accidental wrong-season save.) */
     var _vSeasonId=config.activeSeasonId,_aSeasonId=config.trueActiveSeasonId;
@@ -1105,6 +1118,8 @@ function InspectionForm(props){
       return;
     }
     seasonConfirmedRef.current=false;
+    rejConfirmedRef.current=false;
+    rejPendingRef.current=_needRej?rejVal:null;
     var defSectionsForSave=(function(){var ds=config.defectSections;if(!ds)return [];if(!Array.isArray(ds))return ds[cropId]||[];return ds;})();
     var defectAvgs={};
     defSectionsForSave.forEach(function(sec){sec.items.forEach(function(d){defectAvgs[d.key]=avgDefect(d.key);});});
@@ -1245,6 +1260,9 @@ function InspectionForm(props){
       setSavedAtTime(String(ts.getHours()).padStart(2,'0')+':'+String(ts.getMinutes()).padStart(2,'0'));
       setSaveStatus('saved');
       setIsDirty(false); /* stop autosave from re-creating the draft after cleanup */
+      /* Rejection flow: record reason + evidence for the saved R inspection (never undoes the save) */
+      try{var _rp=rejPendingRef.current;rejPendingRef.current=null;var _rid=realId||(batch&&batch.id);
+        if(_rp&&_rid&&vrOn()) window.VisionReject.submitAfterSave(_rid,_rp).then(function(res){if(res&&!res.error)setRejVal(window.VisionReject.emptyValue());});}catch(e){console.warn('[Reject] submit hook',e);}
       /* Broadcast to other tabs so their listing refreshes automatically */
       try{
         var bc=new BroadcastChannel('dalos_saves');
@@ -2006,7 +2024,7 @@ function InspectionForm(props){
               ce('span',{style:{fontSize:11}},'\uD83D\uDCBE'),
               'Autosaved '+draftSavedAt
             )
-          :isDirty&&ce('span',{style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0}},'⋯ Saving draft…'),
+          :isDirty&&dalosDraftHasContent(snapRef.current)&&ce('span',{style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0}},'⋯ Saving draft…'),
         /* PDF download buttons — show in edit mode or after save */
         (isEdit||savedLot)&&ce('button',{className:'btn btn-sm',title:'Download client-facing PDF report',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('client');}},'\u2193 Client PDF'),
         (isEdit||savedLot)&&ce('button',{className:'btn btn-sm',title:'Download internal inspection record PDF',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('internal');}},'\u2193 Internal PDF'),
@@ -4235,13 +4253,17 @@ null /* GGN, PH code, Farm code, Net weight moved to header — removed from sti
         ce('div',{style:{fontSize:12,color:'var(--text3)',marginBottom:10}},'Auto-suggested: ',ce('strong',{style:{color:autoDec==='A'?'var(--green)':'var(--red)'}},autoDec==='A'?'Accept (A)':'Reject (R)')),
         (decision==='SA'||decision==='SR')&&ce('div',{style:{fontSize:12,margin:'0 0 10px',padding:'8px 10px',borderRadius:6,background:'var(--bg2)',color:decision==='SA'?'#6a10b0':'var(--red)'}},
           '\u2605 Board decision: '+decisionText()+' \u2014 kept when you save. Pick A or R only to override it.'),
-        ce('div',{className:'decision-bar'},
+        (function(){var _lk=vrOn()?window.VisionReject.decisionLock(batch):null;return _lk?ce('div',{style:{fontSize:12,margin:'0 0 10px',padding:'8px 10px',borderRadius:6,background:'var(--amber-bg)',border:'1px solid var(--amber-border)',color:'#7a4a10'}},'\uD83D\uDD12 '+_lk):null;})(),
+        ce('div',{className:'decision-bar',style:(vrOn()&&window.VisionReject.decisionLock(batch))?{opacity:.55,pointerEvents:'none'}:null},
           ce('button',{className:'decision-btn decision-a'+(decision==='A'?' sel':''),onClick:function(){setDecision('A');setIsDirty(true);}},
             'A — Accept',ce('div',{style:{fontSize:11,fontWeight:400,marginTop:2,opacity:.8}},'Average totals within limits')),
           ce('button',{className:'decision-btn decision-r'+(decision==='R'?' sel':''),onClick:function(){setDecision('R');setIsDirty(true);}},
             'R — Reject',ce('div',{style:{fontSize:11,fontWeight:400,marginTop:2,opacity:.8}},'Threshold exceeded or critical found'))
         )
       ),
+      /* Rejection flow: reason + evidence panel (only when this save needs it) */
+      vrOn()&&decision==='R'&&window.VisionReject.needsPanel((batch||sGrpSession[0])?{id:batch?batch.id:sGrpSession[0]}:null,'R')&&window.VisionReject.RejectPanel({value:rejVal,onChange:setRejVal,cropId:cropId,packhouseId:packhouse&&packhouse.id,showErrors:validErrs.length>0,onDirty:function(){setIsDirty(true);}}),
+      rejAsk&&vrOn()&&window.VisionReject.ConfirmRejectModal({value:rejVal,cropId:cropId,inspectionId:batch?batch.id:sGrpSession[0],lot:lot,container:container,client:client,packhouseId:packhouse&&packhouse.id,onNo:function(){setRejAsk(false);},onYes:function(){setRejAsk(false);rejConfirmedRef.current=true;handleSave();}}),
       /* SECOND SAVE BUTTON */
       ce('div',{style:{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:10,paddingBottom:24}},
         unitConfirmWarn&&ce('div',{style:{background:'var(--amber-bg)',border:'1px solid var(--amber-border)',borderRadius:8,padding:'10px 14px',fontSize:13,color:'var(--amber)',display:'flex',alignItems:'center',gap:8,alignSelf:'stretch'}},
@@ -4251,7 +4273,7 @@ null /* GGN, PH code, Farm code, Net weight moved to header — removed from sti
             ce('div',{style:{fontSize:12,opacity:.85}},'Tick ✓ beside Container, Variety, Class and Farm to confirm they are correct for this unit. Click Save again to proceed.')
           )
         ),
-        ce('button',{className:'btn btn-primary',style:{minWidth:140,padding:'11px 28px',fontSize:15,opacity:isSaving?.7:1,display:'inline-flex',alignItems:'center',justifyContent:'center',gap:8},onClick:handleSave,disabled:isSaving},isSaving&&ce('span',{className:'dalos-spinner'}),isSaving?'Saving\u2026':'Save inspection')
+        ce('button',{className:'btn btn-primary',style:{minWidth:140,minHeight:44,padding:'11px 28px',fontSize:15,opacity:isSaving?.7:1,display:'inline-flex',alignItems:'center',justifyContent:'center',gap:8},onClick:handleSave,disabled:isSaving},isSaving&&ce('span',{className:'dalos-spinner'}),isSaving?'Saving\u2026':(vrOn()&&decision==='R'&&window.VisionReject.needsPanel((batch||sGrpSession[0])?{id:batch?batch.id:sGrpSession[0]}:null,'R')?'Save rejection':'Save inspection'))
       )
     )
   );
@@ -5049,7 +5071,7 @@ function FGView(props){
                 ce('div',{style:{display:'flex',alignItems:'center',gap:6,marginBottom:2}},
                   ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:11,fontWeight:600,color:'var(--text)',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},
                     b.container?b.container+' \u00b7 '+b.id:b.id),
-                  ce('span',{style:{fontSize:10,fontWeight:600,color:statusColor,background:statusColor+'18',borderRadius:4,padding:'1px 5px',flexShrink:0}},b.status||'Draft'),
+                  (function(){var _sb=ce('span',{style:{fontSize:10,fontWeight:600,color:statusColor,background:statusColor+'18',borderRadius:4,padding:'1px 5px',flexShrink:0}},b.status||'Draft');return vrOn()?window.VisionReject.StatusLabel({batch:b,compact:true,fallback:_sb}):_sb;})(),
                   ce('span',{style:{fontSize:9,color:'var(--text3)',fontFamily:'var(--font-mono)',flexShrink:0}},dateStr)
                 ),
                 /* Row 2: Variety · Client */
@@ -5148,7 +5170,7 @@ function FGView(props){
             onChange:function(e){setSearchQ(e.target.value);setSel(null);},
             onFocus:function(){setSearchFocus(true);},
             onBlur:function(){setTimeout(function(){setSearchFocus(false);},200);},
-            placeholder:cropId==='grapes'?'Search session, pallet, container, client, variety...':'Search LOT or Container...',
+            placeholder:cropId==='grapes'?'Search session, pallet, container, client, variety...':'Search LOT or container',
             style:{width:210,fontSize:12,padding:'5px 26px 5px 10px',height:30}
           }),
           searchQ&&ce('button',{onClick:function(){setSearchQ('');},style:{position:'absolute',right:7,top:'50%',transform:'translateY(-50%)',background:'none',border:'none',cursor:'pointer',fontSize:13,color:'var(--text3)',lineHeight:1,padding:0}},'\u00d7'),
@@ -5330,10 +5352,10 @@ function FGView(props){
                       ce('td',{style:{fontFamily:'var(--font-mono)',fontSize:12}},PV?PV.listing.brixCell(b):(b.brix?(parseFloat(b.brix).toFixed(1)+'\u00b0Bx'):'—')),
                       ce('td',null,ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:13,fontWeight:600,color:b.totalDefect>10?'var(--red)':b.totalDefect>5?'var(--amber)':'var(--green)'}},b.totalDefect.toFixed(1)+'%')),
                       ce('td',null,decisionBadge(b.decision)),
-                      ce('td',null,ce(StatusBadge,{s:b.status})),
+                      ce('td',null,vrOn()?window.VisionReject.StatusLabel({batch:b,fallback:ce(StatusBadge,{s:b.status})}):ce(StatusBadge,{s:b.status})),
                       ce('td',null,ce('div',{style:{display:'flex',gap:4}},
                         ce('button',{className:'btn btn-secondary btn-sm',onClick:function(bid){return function(e){e.stopPropagation();setEditBatch(batches.find(function(x){return x.id===bid;}));setSel(null);};}(b.id)},'Edit'),
-                        perms.escalate&&(b.decision==='R'||b.status==='Rejected')&&b.status!=='Escalated'&&b.status!=='Special Accept'&&b.status!=='Special Reject'&&
+                        !vrOn()&&perms.escalate&&(b.decision==='R'||b.status==='Rejected')&&b.status!=='Escalated'&&b.status!=='Special Accept'&&b.status!=='Special Reject'&&
                           ce('button',{className:'btn btn-sm',style:{background:'#e8eeff',color:'#2a50c0',border:'1px solid #a0b4e8',fontWeight:500},onClick:function(batch){return function(e){e.stopPropagation();setEscModal(batch);};}(b)},'⬆ Escalate')
                       ))
                     ));
@@ -5403,6 +5425,7 @@ function FGView(props){
           ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕')
         ),
         ce('div',{className:'dp-body',key:selB.id},
+          vrOn()&&window.VisionReject.DetailBanner({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}),
           /* Container number */
           ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
             ce('div',null,
@@ -5513,8 +5536,10 @@ function FGView(props){
             })
           ),
           ce('div',{className:'sep'}),
+          /* Rejection flow: rejection + review result (replaces the old escalation thread when on) */
+          vrOn()&&window.VisionReject.DetailCard({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}),
           /* Escalation thread — shown when session has been escalated */
-          (selB.escalationNote||selB.boardComment||selB.status==='Escalated'||selB.status==='Special Accept'||selB.status==='Special Reject')&&ce('div',{style:{marginBottom:10}},
+          !vrOn()&&(selB.escalationNote||selB.boardComment||selB.status==='Escalated'||selB.status==='Special Accept'||selB.status==='Special Reject')&&ce('div',{style:{marginBottom:10}},
             ce('div',{style:{fontSize:10,fontWeight:600,color:'var(--text3)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:8}},'Escalation'),
             /* Escalation note — from QC manager */
             selB.escalationNote&&ce('div',{style:{background:'#e8eeff',border:'1px solid #a0b4e8',borderRadius:7,padding:'8px 10px',marginBottom:6}},
@@ -5541,7 +5566,7 @@ function FGView(props){
           /* Actions */
           ce('div',{style:{display:'flex',gap:6,marginTop:4}},
             ce('button',{className:'btn btn-secondary btn-sm',style:{flex:1},onClick:function(){setEditBatch(selB);setSel(null);}},'Edit inspection'),
-            perms.escalate&&(selB.decision==='R'||selB.status==='Rejected')&&selB.status!=='Escalated'&&selB.status!=='Special Accept'&&selB.status!=='Special Reject'&&
+            !vrOn()&&perms.escalate&&(selB.decision==='R'||selB.status==='Rejected')&&selB.status!=='Escalated'&&selB.status!=='Special Accept'&&selB.status!=='Special Reject'&&
               ce('button',{className:'btn btn-sm',style:{background:'#e8eeff',color:'#2a50c0',border:'1px solid #a0b4e8',fontWeight:500},onClick:function(){setEscModal(selB);setSel(null);}},'⬆ Escalate to board')
           ),
           /* Client QC */
@@ -5601,6 +5626,7 @@ function FGView(props){
           ce('span',{style:{display:'inline-flex',gap:6,alignItems:'center'}},visionDetailNav(),ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕'))
         ),
         ce('div',{className:'dp-body',key:selB.id},
+          vrOn()&&window.VisionReject.DetailBanner({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}),
           ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
             ce('div',null,
               ce('div',{style:{fontSize:10,fontWeight:600,color:getContainer(selB)?'var(--text3)':'var(--amber)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}},'Container No'),
@@ -5692,11 +5718,12 @@ function FGView(props){
                 ce('span',{className:'badge badge-'+(v==='Compliant'?'pass':v==='Non-Compliant'?'fail':'warn'),style:{fontSize:10,flexShrink:0}},v)
               );
             })
-          )
+          ),
+          vrOn()&&ce('div',{style:{marginTop:10}},window.VisionReject.DetailCard({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}))
         ),
         ce('div',{className:'dp-sheet-actions'},
           ce('button',{className:'btn btn-secondary btn-sm',style:{flex:1},onClick:function(){setEditBatch(selB);setSel(null);}},'Edit inspection'),
-          perms.escalate&&(selB.decision==='R'||selB.status==='Rejected')&&selB.status!=='Escalated'&&selB.status!=='Special Accept'&&selB.status!=='Special Reject'&&
+          !vrOn()&&perms.escalate&&(selB.decision==='R'||selB.status==='Rejected')&&selB.status!=='Escalated'&&selB.status!=='Special Accept'&&selB.status!=='Special Reject'&&
             ce('button',{className:'btn btn-sm',style:{flex:1,background:'#e8eeff',color:'#2a50c0',border:'1px solid #a0b4e8',fontWeight:500},onClick:function(){setEscModal(selB);setSel(null);}},'⬆ Escalate to board')
         )
       )
@@ -7312,6 +7339,7 @@ function EidMobileStrip(props){
 
 function HomeView(props){
   var currentUser=props.currentUser||{};
+  var vrc=vrOn()?window.VisionReject.useCounts():null; /* rejection flow: queue counts for the tile */
   var config=props.config||{};
   var batches=props.batches||[];
   var perms=props.perms||{};
@@ -7372,7 +7400,8 @@ function HomeView(props){
   if(perms.viewClientQC)  tiles.push({key:'clientqc', view:'clientqc',   eyebrow:'Reports',    label:'Client QC',        icon:'\uD83D\uDCCB', hint:'Reports & matching', glow:'#8079d4', eyebrowColor:'#b7b0f0'});
   if(perms.viewShipments) tiles.push({key:'shipments',view:'shipments',  eyebrow:'Logistics',  label:'Shipments',        icon:'\uD83D\uDEA2', hint:'Records & tracking', glow:'#d98a1f', eyebrowColor:'#e8c489'});
   if(perms.viewAnalytics) tiles.push({key:'analytics',view:'analytics',  eyebrow:'Insights',   label:'Inspections Analytics',     icon:'\uD83D\uDCCA', hint:'Season trends', glow:'#3d9e6b', eyebrowColor:'#8fe0ad'});
-  if(perms.viewEscalation)tiles.push({key:'escalation',view:'escalation',eyebrow:'Escalations',label:'Escalation Review',     icon:'\u2691', hint:escalated.length+' escalated', dynamicHint:true, glow:'#ff6a52', eyebrowColor:'#ffa593', pulse:!loading&&escalated.length>0});
+  if(vrc&&window.VisionReject.canQueue(currentUser))tiles.push({key:'escalation',view:'escalation',eyebrow:'Rejections',label:'Rejection Review',icon:'\u2691',hint:vrc.queue+' awaiting QC review'+(vrc.board?' \u00b7 '+vrc.board+' with board':''),dynamicHint:true,glow:'#ff6a52',eyebrowColor:'#ffa593',pulse:vrc.queue>0});
+  else if(perms.viewEscalation)tiles.push({key:'escalation',view:'escalation',eyebrow:'Escalations',label:'Escalation Review',     icon:'\u2691', hint:escalated.length+' escalated', dynamicHint:true, glow:'#ff6a52', eyebrowColor:'#ffa593', pulse:!loading&&escalated.length>0});
 
   function tileEl(t){
     return ce('div',Object.assign({key:t.key,'data-vk':t.view,className:'dh-tile'+(t.primary?' dh-primary':''),onClick:function(){goto(t);},
@@ -7555,7 +7584,7 @@ var DH_CSS=[
 '.dh-veil-label{font-family:var(--font-display);font-size:26px;color:#f4f1e8;animation:dh-veil-pop .5s .14s ease both;opacity:0;letter-spacing:-.3px}',
 '.dh-veil-sub{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:rgba(244,241,232,.5);animation:dh-veil-pop .5s .2s ease both;opacity:0}',
 '@media(max-width:760px){.dh-page{position:relative;min-height:100vh}.dh-body{padding:22px 16px 28px;justify-content:flex-start;overflow:visible}.dh-aurora{position:fixed}.dh-bento{grid-template-columns:1fr 1fr;grid-template-rows:auto;height:auto;min-height:0;gap:10px}.dh-tile{padding:14px 15px;min-height:0;justify-content:flex-start;gap:10px}.dh-primary{grid-row:auto;grid-column:span 2;min-height:0}.dh-icon{margin-bottom:0}.dh-primary .dh-icon{margin-bottom:4px}.dh-big{font-size:40px;margin-top:6px}.dh-primary .dh-title{font-size:20px}.dh-crest{display:none}.dh-fruit{display:none}.dh-headline{font-size:24px}.dh-hero{margin-bottom:20px}.dh-ribbon{position:relative;left:auto;right:auto;bottom:auto;flex-wrap:wrap;gap:12px 0;margin-top:20px;padding:16px 0 0;border-top:1px solid rgba(255,255,255,.08)}.dh-ri{padding-right:16px;margin-right:16px}.dh-tb{padding:0 14px}.dh-ver{display:none}.dh-pill{padding:0 10px}.dh-season-lbl{display:none}}',
-'@media(max-width:430px){.dh-bento{grid-template-columns:1fr;gap:9px}.dh-primary{grid-column:auto}.dh-tile{flex-direction:row;align-items:center;gap:13px}.dh-tile>div:last-child{flex:1}.dh-icon{margin-bottom:0;font-size:22px}.dh-eyebrow-t{position:absolute;top:13px;right:14px;font-size:9px;opacity:.7}.dh-primary{flex-direction:column;align-items:stretch}.dh-primary .dh-eyebrow-t{position:relative;top:auto;right:auto}.dh-headline{font-size:22px}.dh-badge{top:auto;bottom:13px;right:14px}.dh-tb-r .dh-pill span{display:none}}'
+'@media(max-width:430px){.dh-bento{grid-template-columns:1fr;gap:9px}.dh-primary{grid-column:auto}.dh-tile{flex-direction:row;align-items:center;gap:13px}.dh-tile>div:last-child{flex:1}.dh-icon{margin-bottom:0;font-size:22px}.dh-eyebrow-t{position:absolute;top:13px;right:14px;font-size:9px;opacity:.7}.dh-pulse~.dh-eyebrow-t{right:34px}.dh-primary{flex-direction:column;align-items:stretch}.dh-primary .dh-eyebrow-t{position:relative;top:auto;right:auto}.dh-headline{font-size:22px}.dh-badge{top:auto;bottom:13px;right:14px}.dh-tb-r .dh-pill span{display:none}}'
 ].join('\n');
 
 
@@ -8718,7 +8747,7 @@ function AdminCenter(props){
         if(!newPhs.length) newPhs=['All'];
       }
       /* Save to DB */
-      var isAllAccess=['admin','qc_manager','board','commercial','executive'].indexOf(u.role)>=0;
+      var isAllAccess=['admin','qc_manager','board','commercial','executive','power_user'].indexOf(u.role)>=0;
       supabase.from('user_packhouse_access').delete().eq('user_id',uid).then(function(){
         if(newPhs[0]==='All'&&!isAllAccess){
           /* Non-admin selecting All — insert all active packhouses */
@@ -9059,6 +9088,7 @@ function AdminCenter(props){
     ),
     /* ── SYSTEM CONFIG TAB ── */
     tab==='config'&&ce('div',null,
+      vrOn()&&window.VisionReject.AdminConfig({config:config}),
       ce('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:16,flexWrap:'wrap'}},
         ce('div',{style:{display:'flex',gap:6,flexWrap:'wrap',flex:1}},
         [
@@ -16625,7 +16655,7 @@ function LoginScreen(props){
         if(!pr.data.active){setErr('Account deactivated. Contact your administrator.');supabase.auth.signOut();return;}
         /* Update last_login timestamp — fire and forget, don't block sign-in */
         supabase.from('users').update({last_login:new Date().toISOString()}).eq('id',pr.data.id).then(function(){});
-        var isAllAccess=['admin','qc_manager','board','commercial','executive'].indexOf(pr.data.role)>=0;
+        var isAllAccess=['admin','qc_manager','board','commercial','executive','power_user'].indexOf(pr.data.role)>=0;
         var userObj={id:pr.data.id,name:pr.data.full_name,email:pr.data.email,role:pr.data.role,active:pr.data.active,packhouses:isAllAccess?['All']:[]};
         if(!isAllAccess){
           supabase.from('user_packhouse_access').select('packhouse_id').eq('user_id',pr.data.id).then(function(phr){
@@ -16800,7 +16830,7 @@ function dalosDraftHasContent(s){
       var r=rows[j]||{};
       if(r.cartonWt||r.brix||r.brixV2||r.size||r.sampleSize||r.notes) return true;
       var d=r.defects||{};
-      for(var k in d){ if(d[k]) return true; }
+      for(var k in d){ var dv=d[k]; if(dv!==''&&dv!=null&&dv!==false&&Number(dv)!==0) return true; } /* "0" is the form default, not an edit */
     }
   }
   return false;
@@ -16840,6 +16870,10 @@ function App(){
   },[view,currentUser]);
   var sNavHist=useState(null); var navHistory=sNavHist[0]; var setNavHistory=sNavHist[1];
   var sNavTarget=useState(null); var navTarget=sNavTarget[0]; var setNavTarget=sNavTarget[1];
+  /* Rejection flow: review page target, where Back returns to, and the read-only full-inspection preview */
+  var sRevId=useState(null); var revId=sRevId[0]; var setRevId=sRevId[1];
+  var sRevBack=useState('escalation'); var revBack=sRevBack[0]; var setRevBack=sRevBack[1];
+  var sRevFull=useState(null); var revFull=sRevFull[0]; var setRevFull=sRevFull[1];
   var sCqcLink=useState(null); var cqcLink=sCqcLink[0]; var setCqcLink=sCqcLink[1];
   React.useEffect(function(){if(view!=='clientqc'&&cqcLink)setCqcLink(null);},[view]);
   var sShipReturn=useState(null); var shipReturn=sShipReturn[0]; var setShipReturn=sShipReturn[1];
@@ -17548,7 +17582,7 @@ function App(){
         supabase.from('users').select('*').eq('id',authUser.id).single()
           .then(function(profileRes){
             if(profileRes.data&&profileRes.data.active){
-              var isAllAccess=profileRes.data.role==='admin'||profileRes.data.role==='qc_manager'||profileRes.data.role==='board'||profileRes.data.role==='commercial'||profileRes.data.role==='executive';
+              var isAllAccess=profileRes.data.role==='admin'||profileRes.data.role==='qc_manager'||profileRes.data.role==='board'||profileRes.data.role==='commercial'||profileRes.data.role==='executive'||profileRes.data.role==='power_user';
               var userObj={
                 id:profileRes.data.id,
                 name:profileRes.data.full_name,
@@ -18783,14 +18817,18 @@ function App(){
   if(perms.viewClientQC)     availViews.push({id:'clientqc',   label:'Client QC',         sub:'Reports & matching'});
   if(perms.viewShipments)    availViews.push({id:'shipments',  label:'Shipments',         sub:'Records & tracking'});
   if(perms.viewAnalytics)    availViews.push({id:'analytics',  label:'Inspections Analytics',      sub:'Dashboard'});
-  if(perms.viewEscalation)   availViews.push({id:'escalation', label:'Escalation Review',      sub:'Escalation queue'});
+  if(vrOn()&&window.VisionReject.canQueue(liveCurrentUser)) availViews.push({id:'escalation', label:'Rejection Review', sub:'QC review & board'});
+  else if(perms.viewEscalation)   availViews.push({id:'escalation', label:'Escalation Review',      sub:'Escalation queue'});
+  function openReview(id){if(!id)return;setRevBack(view==='review'?revBack:(view||'escalation'));setRevId(id);setView('review');}
+  /* deep link from the rejection emails: ?insp=<id> opens that lot's review page once, after sign-in */
+  if(vrOn()&&!window.__vrDeepDone){window.__vrDeepDone=true;var _vrDl=window.VisionReject.deepLinkId();if(_vrDl){window.VisionReject.clearDeepLink();setTimeout(function(){setRevBack('home');setRevId(_vrDl);setView('review');},0);}}
   if(perms.viewAdmin)        availViews.push({id:'admin',      label:'Admin',             sub:'Users & access'});
   var cropInfo=(config.products||CROPS).find(function(c){return c.id===cropId;})||{name:'',color:'#2b5c3f'};
   /* phInfo: only use live config, not INITIAL_CONFIG fallback, to avoid showing stale hardcoded name */
   var phInfo=(config.packhouses||[]).find(function(p){return p.id===phId;})||{name:'',color:'#2b5c3f',initials:phId?phId.slice(0,2).toUpperCase():'--'};
   var phLoading=phId&&!phInfo.name;
-  var cur=availViews.find(function(v){return v.id===view;})||availViews[0]||{label:'',id:''};
-  var needsCropPH=perms.viewFG&&(!cropId||!phId)&&view!=='home'&&view!=='admin'&&view!=='analytics'&&view!=='export'&&view!=='clientqc'&&view!=='escalation'&&view!=='shipments';
+  var cur=(view==='review'&&vrOn()?{label:'Rejection Review',id:'review'}:null)||availViews.find(function(v){return v.id===view;})||availViews[0]||{label:'',id:''};
+  var needsCropPH=perms.viewFG&&(!cropId||!phId)&&view!=='home'&&view!=='admin'&&view!=='analytics'&&view!=='export'&&view!=='clientqc'&&view!=='escalation'&&view!=='shipments'&&view!=='review';
   var needsCQCLanding=!perms.viewFG&&perms.viewClientQC&&view==='clientqc'&&false; /* handled inside ClientQCMgmt */
 
   /* menu clicks go through the Glass Home morph when it is on (plain switch otherwise) */
@@ -18865,7 +18903,7 @@ function App(){
             ce('button',{className:'side-ws',onClick:function(){ window.location.href = (location.pathname.indexOf('/dalos-vision-dev/')===0 ? 'https://daltexcorp-opsexcellence.github.io/dalos-workspace-dev/' : 'https://daloshq.com/workspace/workspace.html'); }},
               ce('svg',{viewBox:'0 0 16 16',fill:'currentColor','aria-hidden':'true'},
                 [[1.4,1.4],[6.3,1.4],[11.2,1.4],[1.4,6.3],[6.3,6.3],[11.2,6.3],[1.4,11.2],[6.3,11.2],[11.2,11.2]].map(function(p,i){ return ce('rect',{key:i,x:p[0],y:p[1],width:3.4,height:3.4,rx:0.8}); })),
-              'Workspace')
+              ce('span',null,'Workspace'))
           ),
           ce('div',{style:{margin:'2px 8px 8px',padding:'7px 10px',borderRadius:6,background:'rgba(255,255,255,.07)',display:'flex',alignItems:'center',gap:8,marginBottom:2}},
             ce('div',{className:'side-av',style:{width:26,height:26,borderRadius:'50%',background:role.badge,display:'flex',alignItems:'center',justifyContent:'center',fontSize:10,fontWeight:700,color:'#fff',flexShrink:0}},
@@ -18979,7 +19017,7 @@ function App(){
         ce('div',{className:'topbar-right'})
       ),
       ce('div',{className:'page'},
-        view==='fg'         &&perms.viewFG        &&ce(FGView,{packhouse:phInfo,perms:perms,cropId:cropId,config:config,batches:batches,onEscalate:escalateBatch,currentUser:liveCurrentUser,onAddBatch:addBatch,currentUserObj:currentUser,viewSeason:currentViewSeason,inspLoading:inspLoading,inspErr:inspErr,onRefreshBatches:refreshBatchesById,onReloadAll:loadConfigFromDB,
+        view==='fg'         &&perms.viewFG        &&ce(FGView,{onOpenReview:openReview,packhouse:phInfo,perms:perms,cropId:cropId,config:config,batches:batches,onEscalate:escalateBatch,currentUser:liveCurrentUser,onAddBatch:addBatch,currentUserObj:currentUser,viewSeason:currentViewSeason,inspLoading:inspLoading,inspErr:inspErr,onRefreshBatches:refreshBatchesById,onReloadAll:loadConfigFromDB,
           initialSel:navTarget,
           navBack:cqcLink?function(){var l=cqcLink;setShipReturn(l.ship||null);setCqcLink(null);setView('shipments');}:(navHistory?function(){var h=navHistory;setNavHistory(null);setNavTarget(null);setView(h.view);}:null),
           navBackLabel:cqcLink?'Back to Shipments':(navHistory?'Back to CQC report':null)}),
@@ -18998,7 +19036,10 @@ function App(){
             if(found&&found.packhouse) setPhId(found.packhouse);
             setView('fg');
           }}),
-        view==='escalation' &&perms.viewEscalation&&ce(EscalationReview,{batches:batches,perms:perms,currentUser:liveCurrentUser,onDecide:boardDecide,loading:inspLoading,loadErr:inspErr,onRetry:loadConfigFromDB}),
+        view==='escalation' &&vrOn()&&window.VisionReject.canQueue(liveCurrentUser)&&window.VisionReject.QueuePage({config:config,currentUser:liveCurrentUser,onOpen:openReview}),
+        view==='escalation' &&!vrOn()&&perms.viewEscalation&&ce(EscalationReview,{batches:batches,perms:perms,currentUser:liveCurrentUser,onDecide:boardDecide,loading:inspLoading,loadErr:inspErr,onRetry:loadConfigFromDB}),
+        view==='review' &&vrOn()&&revId&&window.VisionReject.ReviewPage({key:revId,id:revId,config:config,currentUser:liveCurrentUser,onEdit:function(insp){setRevFull(null);setNavHistory(null);setCqcLink(null);if(insp.product_id)setCropId(insp.product_id);if(insp.packhouse_id)setPhId(insp.packhouse_id);setNavTarget(insp.id);setView('fg');},onBack:function(){setRevFull(null);setView(revBack||'escalation');},onOpenFull:function(id){loadInspPreview(id,setRevFull,config);},onChanged:function(){refreshBatchesById&&refreshBatchesById([revId]);}}),
+        view==='review'&&revFull&&ce(InspPreviewModal,{popup:revFull,onClose:function(){setRevFull(null);}}),
         view==='admin'      &&perms.viewAdmin     &&ce(AdminCenter,{users:users,setUsers:setUsers,config:config,setConfig:setConfig,currentUser:liveCurrentUser,reloadConfig:loadConfigFromDB})
       )
     )
