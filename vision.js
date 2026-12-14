@@ -11,7 +11,7 @@ function vrOn(){return !!(window.VisionReject&&window.VisionReject.on());}
    so orchards code paths below are unchanged. */
 function PIVOTS(crop){return ((crop||'')+'').toLowerCase()==='potatoes'?(window.Pivots||null):null;}
 function PivotsMissing(props){return ce('div',{className:'card',style:{margin:24,padding:20}},
-  ce('div',{style:{fontWeight:600,marginBottom:6}},'The Pivots module didn\u2019t load'),
+  ce('div',{style:{fontWeight:600,marginBottom:6}},'The Field crops module didn\u2019t load'),
   ce('div',{style:{fontSize:13,color:'var(--text2)',marginBottom:12}},'Refresh the page to try again. Orchards products are not affected.'),
   ce('button',{className:'btn btn-secondary',onClick:props.onClose},'Back'));}
 /* CRM fully removed from Vision (2026-08-20) — it lives in the standalone DalOS Commercial
@@ -7434,7 +7434,7 @@ function HomeView(props){
     return ce('div',Object.assign({key:t.key,'data-vk':t.view,className:'dh-tile'+(t.primary?' dh-primary':''),onClick:function(){goto(t);},
         style:{animation:'dh-rise .6s '+(0.1+tiles.indexOf(t)*0.05)+'s ease both',opacity:0}},visionKbd(function(){goto(t);},t.label)),
       t.primary?ce('div',{className:'dh-sheen'}):null,
-      ce('div',{className:'dh-glow',style:{background:t.glow}}),
+      ce('div',{className:'dh-glow',style:{background:'radial-gradient(closest-side,'+t.glow+' 35%,transparent)'}}), /* gradient, not filter:blur — iOS Safari doesn't clip blurred layers to the rounded tile (square corner patch) */
       t.badge?ce('div',{className:'dh-badge'},t.badge):null,
       t.pulse?ce('div',{className:'dh-pulse'}):null,
       ce('div',{className:'dh-eyebrow-t',style:{color:t.eyebrowColor}},t.eyebrow),
@@ -7575,7 +7575,7 @@ var DH_CSS=[
 '.dh-tile{border-radius:20px;padding:22px;cursor:pointer;position:relative;overflow:hidden;transition:transform .25s cubic-bezier(.3,1.4,.5,1),box-shadow .25s,border-color .25s;display:flex;flex-direction:column;justify-content:space-between;background:rgba(255,255,255,.045);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.1)}',
 '.dh-tile:hover{transform:translateY(-5px);border-color:rgba(255,255,255,.24);box-shadow:0 22px 50px rgba(0,0,0,.4)}',
 '.dh-tile:active{transform:translateY(-2px) scale(.99)}',
-'.dh-glow{position:absolute;width:120px;height:120px;border-radius:50%;filter:blur(46px);opacity:.5;top:-30px;right:-30px;transition:opacity .25s}',
+'.dh-glow{position:absolute;width:212px;height:212px;border-radius:50%;opacity:.5;top:-76px;right:-76px;transition:opacity .25s}',
 '.dh-tile:hover .dh-glow{opacity:.85}',
 '.dh-eyebrow-t{font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;position:relative;z-index:2}',
 '.dh-icon{font-size:26px;line-height:1;margin-bottom:12px;position:relative;z-index:2;color:#f4f1e8}',
@@ -7620,7 +7620,7 @@ var DH_CSS=[
 var LINE_OF_PRODUCT={potatoes:'pivots'};
 var LANDING_LINES=[
   {id:'orchards',name:'Orchards',ar:'البساتين'},
-  {id:'pivots',name:'Pivots',ar:'البيفوت'}
+  {id:'pivots',name:'Field crops',ar:'المحاصيل الحقلية'}
 ];
 function landingLineOf(cropId){return LINE_OF_PRODUCT[cropId]||'orchards';}
 function Landing(props){
@@ -7737,14 +7737,14 @@ function Landing(props){
       cur===1&&lastPath&&ce('button',{type:'button',className:'lg-resume lg-panel',onClick:function(){openListing(lastPath.ph.id,lastPath.crop.id);}},
         ce('span',{className:'lg-rk'},'Continue where you left off'),
         ce('span',{className:'lg-rp'},
-          (lastPath.line==='pivots'?'Pivots':'Orchards'),ce('i',null,'›'),lastPath.ph.name,ce('i',null,'›'),
+          (lastPath.line==='pivots'?'Field crops':'Orchards'),ce('i',null,'›'),lastPath.ph.name,ce('i',null,'›'),
           ce('b',{style:{color:lastPath.crop.color||'var(--accent)'}},lastPath.crop.name)
         ),
         ce('span',{className:'lg-rgo'},'Open listing →')
       ),
       ce('div',{style:{fontFamily:'var(--font-display)',fontSize:20,color:'var(--text)'}},'Start new inspection'),
       ce('ol',{className:'lg-stp','aria-label':'Progress'},
-        ['Line','Packhouse','Product'].map(function(label,i){
+        ['Department','Packhouse','Product'].map(function(label,i){
           var n=i+1,state=n<cur?'done':n===cur?'cur':'todo';
           var val=n===1&&lineObj?lineObj.name:n===2&&stepPh?stepPh.name:'';
           var inner=[ce('span',{key:'n',className:'lg-sn'},state==='done'?'✓':n),
@@ -7756,7 +7756,7 @@ function Landing(props){
               :ce('span',null,inner));
         })
       ),
-      cur>1&&ce('button',{type:'button',className:'lg-back',onClick:function(){if(cur===2){setLineId(null);setPhId(null);}else setPhId(null);}},'← Back to '+(cur===2?'line':'packhouses')),
+      cur>1&&ce('button',{type:'button',className:'lg-back',onClick:function(){if(cur===2){setLineId(null);setPhId(null);}else setPhId(null);}},'← Back to '+(cur===2?'department':'packhouses')),
 
       /* step 1 — line */
       cur===1&&ce('div',{className:'lg-g2 lg-fade'},
@@ -8409,6 +8409,29 @@ function SectionEditor(props){
   var sNewAr=useState(''); var newAr=sNewAr[0]; var setNewAr=sNewAr[1];
   var sExp=useState(true); var expanded=sExp[0]; var setExpanded=sExp[1];
   var sOrd=useState(sec.display_order!==undefined?sec.display_order:1); var localOrd=sOrd[0]; var setLocalOrd=sOrd[1];
+  /* Per-field save status shown beside the field: 'saving' → 'saved' only after the DB confirms the row was written. */
+  var sFst=useState({}); var fieldSt=sFst[0]; var setFieldSt=sFst[1];
+  var fstSeq=React.useRef({});
+  function trackSave(fk,p){
+    if(!p||typeof p.then!=='function') return;
+    var seq=(fstSeq.current[fk]||0)+1; fstSeq.current[fk]=seq;
+    setFieldSt(function(prev){var n=Object.assign({},prev);n[fk]={s:'saving'};return n;});
+    p.then(function(res){
+      if(fstSeq.current[fk]!==seq) return;
+      setFieldSt(function(prev){var n=Object.assign({},prev);n[fk]=res&&res.ok?{s:'saved'}:{s:'error',msg:(res&&res.msg)||'Not saved'};return n;});
+      if(res&&res.ok) setTimeout(function(){
+        if(fstSeq.current[fk]!==seq) return;
+        setFieldSt(function(prev){if(!prev[fk]||prev[fk].s!=='saved')return prev;var n=Object.assign({},prev);delete n[fk];return n;});
+      },6000);
+    });
+  }
+  function fieldTag(fk){
+    var st=fieldSt[fk]; if(!st) return null;
+    var c=st.s==='saved'?{color:'var(--green)',bg:'var(--green-bg, #e8f3ec)',t:'\u2713 Saved'}
+         :st.s==='saving'?{color:'var(--text3)',bg:'var(--bg2)',t:'Saving\u2026'}
+         :{color:'var(--red)',bg:'var(--red-bg)',t:'\u2715 '+(st.msg||'Not saved')};
+    return ce('span',{title:st.msg||'',style:{display:'inline-block',marginLeft:6,fontSize:10,fontWeight:600,padding:'1px 6px',borderRadius:10,color:c.color,background:c.bg,whiteSpace:'nowrap',verticalAlign:'middle'}},c.t);
+  }
   return ce('div',{className:'card',style:{marginBottom:10,border:'1px solid '+(sec.color||prod.color||'var(--border2)')}},
     ce('div',{style:{display:'flex',alignItems:'center',gap:8,marginBottom:expanded?10:0}},
       ce('div',{style:{width:10,height:10,borderRadius:2,background:sec.color||prod.color||'#3a7a4a',flexShrink:0}}),
@@ -8452,24 +8475,29 @@ function SectionEditor(props){
           ce('th',{style:{textAlign:'left',padding:'3px 4px',color:'var(--text3)',fontWeight:500}},'Defect (EN)'),
           ce('th',{style:{textAlign:'left',padding:'3px 4px',color:'var(--text3)',fontWeight:500}},'Arabic'),
           ce('th',{style:{textAlign:'center',padding:'3px 4px',color:'var(--text3)',fontWeight:500}},'Severity'),
-          ce('th',{style:{textAlign:'center',padding:'3px 4px',color:'var(--text3)',fontWeight:500}},'Threshold %'),
+          ce('th',{style:{textAlign:'center',padding:'3px 4px',color:'var(--text3)',fontWeight:500,minWidth:140}},'Threshold %'),
           ce('th',null,'')
         )),
         ce('tbody',null,(sec.items||[]).map(function(d,di){
           return ce('tr',{key:d.key,style:{borderBottom:'1px solid var(--border)'}},
-            ce('td',{style:{padding:'4px'}},ce('input',{className:'form-input',value:d.en,onChange:function(e){updateDef(si,di,'en',e.target.value);},style:{fontSize:11,padding:'2px 6px'}})),
-            ce('td',{style:{padding:'4px'}},ce('input',{className:'form-input',value:d.ar||'',onChange:function(e){updateDef(si,di,'ar',e.target.value);},style:{fontSize:11,padding:'2px 6px',direction:'rtl'}})),
-            ce('td',{style:{padding:'4px',textAlign:'center'}},
-              ce('select',{className:'form-select',value:d.sev||'Minor',onChange:function(e){updateDef(si,di,'sev',e.target.value);},style:{fontSize:11,padding:'2px 4px'}},
+            ce('td',{style:{padding:'4px'}},ce('div',{style:{display:'flex',alignItems:'center'}},ce('input',{className:'form-input',value:d.en,onChange:function(e){trackSave(d.key+'|en',updateDef(si,di,'en',e.target.value));},style:{fontSize:11,padding:'2px 6px'}}),fieldTag(d.key+'|en'))),
+            ce('td',{style:{padding:'4px'}},ce('div',{style:{display:'flex',alignItems:'center'}},ce('input',{className:'form-input',value:d.ar||'',onChange:function(e){trackSave(d.key+'|ar',updateDef(si,di,'ar',e.target.value));},style:{fontSize:11,padding:'2px 6px',direction:'rtl'}}),fieldTag(d.key+'|ar'))),
+            ce('td',{style:{padding:'4px',textAlign:'center',whiteSpace:'nowrap'}},
+              ce('select',{className:'form-select',value:d.sev||'Minor',onChange:function(e){trackSave(d.key+'|sev',updateDef(si,di,'sev',e.target.value));},style:{fontSize:11,padding:'2px 4px'}},
                 ['Minor','Major','Critical'].map(function(s){return ce('option',{key:s,value:s},s);})
-              )
+              ),
+              fieldTag(d.key+'|sev')
             ),
             ce('td',{style:{padding:'4px',textAlign:'center'}},
               ce('input',{className:'form-input',type:'number',
-                key:'thresh-'+d.key+'-'+(thresh[d.key]!==undefined?thresh[d.key]:d.thresh||0),
-                defaultValue:thresh[d.key]!==undefined?thresh[d.key]:d.thresh||0,
-                onBlur:function(k){return function(e){saveThresh(k,e.target.value);};}(d.key),
-                style:{fontSize:11,padding:'2px 6px',width:60,textAlign:'center'}})
+                /* Show the EFFECTIVE threshold — same rule as the inspection form: DB value when >0, else the built-in default */
+                key:'thresh-'+d.key+'-'+(Number(d.thresh)>0?Number(d.thresh):(thresh[d.key]!==undefined?thresh[d.key]:0)),
+                defaultValue:Number(d.thresh)>0?Number(d.thresh):(thresh[d.key]!==undefined?thresh[d.key]:0),
+                title:Number(d.thresh)>0?'Saved threshold':'Not set — using built-in default (enter a value to override)',
+                onBlur:function(k){return function(e){trackSave(k+'|thresh',saveThresh(k,e.target.value));};}(d.key),
+                onKeyDown:function(e){if(e.key==='Enter')e.target.blur();},
+                style:{fontSize:11,padding:'2px 6px',width:60,textAlign:'center'}}),
+              fieldTag(d.key+'|thresh')
             ),
             ce('td',{style:{padding:'4px'}},
               ce('button',{style:{background:'none',border:'none',cursor:'pointer',color:'var(--text3)',fontSize:13},onClick:function(){if(window.confirm('Remove defect "'+d.en+'"?'))removeDefect(si,di);}},'\u00d7')
@@ -9571,20 +9599,23 @@ function AdminCenter(props){
           });
         }
         function saveThresh(key,val){
-          setConfig(function(prev){
-            var n=Object.assign({},prev);
-            n.defectThresholds=Object.assign({},n.defectThresholds);
-            n.defectThresholds[selProd]=Object.assign({},n.defectThresholds[selProd]||{});
-            n.defectThresholds[selProd][key]=parseFloat(val)||0;
-            return n;
-          });
-          /* Find defect dbId and update default_threshold */
+          /* The DB default_threshold is the source of truth (defectSections[*].items[].thresh); the
+             hard-coded defectThresholds map is only the fallback for 0/'not set'. Update the loaded
+             sections so open forms pick the new value immediately (no reload needed). */
+          var nv=parseFloat(val)||0;
           var defItem=null;
           defSecs.forEach(function(s){s.items.forEach(function(d){if(d.key===key)defItem=d;});});
+          if(defItem&&Number(defItem.thresh||0)===nv) return null;
+          saveDefSecs(defSecs.map(function(s){return Object.assign({},s,{items:(s.items||[]).map(function(d){return d.key===key?Object.assign({},d,{thresh:nv}):d;})});}));
           if(defItem&&defItem.dbId){
-            supabase.from('defects').update({default_threshold:parseFloat(val)||0}).eq('id',defItem.dbId)
-              .then(function(r){if(r.error)flashErr(r.error.message);else flashSaved(null,true);});
+            return supabase.from('defects').update({default_threshold:nv}).eq('id',defItem.dbId).select('id,default_threshold')
+              .then(function(r){
+                if(r.error){flashErr(r.error.message);return {ok:false,msg:r.error.message};}
+                if(!r.data||!r.data.length){flashErr('Not saved — no permission to edit defects');return {ok:false,msg:'No permission'};}
+                flashSaved(null,true);return {ok:true};
+              },function(e){var m=(e&&e.message)||'Network error';flashErr(m);return {ok:false,msg:m};});
           }
+          return null;
         }
         function removeSection(si){
           var sec=defSecs[si];
@@ -9628,10 +9659,15 @@ function AdminCenter(props){
           if(d&&d.dbId){
             var dbField={en:'name_en',ar:'name_ar',sev:'severity'}[field];
             if(dbField){
-              supabase.from('defects').update({[dbField]:val}).eq('id',d.dbId)
-                .then(function(r){if(r.error)flashErr(r.error.message);else flashSaved();});
+              return supabase.from('defects').update({[dbField]:val}).eq('id',d.dbId).select('id')
+                .then(function(r){
+                  if(r.error){flashErr(r.error.message);return {ok:false,msg:r.error.message};}
+                  if(!r.data||!r.data.length){flashErr('Not saved — no permission to edit defects');return {ok:false,msg:'No permission'};}
+                  flashSaved();return {ok:true};
+                },function(e){var m=(e&&e.message)||'Network error';flashErr(m);return {ok:false,msg:m};});
             }
           }
+          return null;
         }
         function addSection(){
           if(!newVal.trim())return;
@@ -14554,7 +14590,7 @@ function CqcPreviewModal(props){
 /* Other crops (Vera 2026-11-23): flag-gated Shipments product. ON only when index.html sets SV2_OTHER_CROPS_ENABLED=true AND this is
    the staging host (VISION_IS_DEV); the prod address resolves OFF. Same check as shipments_v2.js.
    The products row is inactive (active=false) until a separate yes, so config.products never lists it: it is added here. */
-var OC_PRODUCT={id:'other_crops',name:'(Pivot) Other Crops',color:'#2e7d46',active:true};
+var OC_PRODUCT={id:'other_crops',name:'Other Crops',color:'#2e7d46',active:true};
 /* 2026-11-27 (Tarek): Shipments shows Other crops as one entry per crop (Configurations > Crop list, ref_options
    other_crops/crop, active). Entry id 'oc:<CROP_CODE>'; the data stays product other_crops and the Manage list is
    filtered to that crop (shipments_v2.js opts.cropCode, crop set + locked on new shipments). Green accent. */
@@ -14617,7 +14653,7 @@ function shipLandingOn(){return window.SV2_SHIP_LANDING_ENABLED===true||window.V
 var SV2L_ORDER=['citrus','grapes','pomegranate','mango','berries','potatoes','other_crops'];
 var SV2L_LINES=[
   {id:'orchards',en:'Orchards',ar:'بساتين',icon:'<svg viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="15" r="10" fill="currentColor" opacity=".18"/><circle cx="14" cy="17" r="6" fill="currentColor" opacity=".35"/><circle cx="25" cy="13" r="6" fill="currentColor" opacity=".35"/><rect x="18.5" y="22" width="3" height="12" rx="1.5" fill="currentColor"/><path d="M8 34h24" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'},
-  {id:'pivots',en:'Pivots',ar:'ري محوري',icon:'<svg viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="20" r="15" fill="currentColor" opacity=".16"/><circle cx="20" cy="20" r="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 3" opacity=".6"/><path d="M20 20L31 11" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="20" cy="20" r="3" fill="currentColor"/></svg>'}];
+  {id:'pivots',en:'Field crops',ar:'المحاصيل الحقلية',icon:'<svg viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="20" r="15" fill="currentColor" opacity=".16"/><circle cx="20" cy="20" r="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 3" opacity=".6"/><path d="M20 20L31 11" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="20" cy="20" r="3" fill="currentColor"/></svg>'}];
 var SV2L_AR={citrus:'موالح',grapes:'عنب',pomegranate:'رمان',mango:'مانجو',berries:'توت',potatoes:'بطاطس',other_crops:'محاصيل أخرى',olives:'زيتون'};
 /* products whose records page is Manage (same list as ShipmentsMgmt.manageProduct); only these have the overview read */
 function sv2lHasOverview(id){return ['citrus','grapes','mango','pomegranate','potatoes'].indexOf(id)>=0||((id==='other_crops'||isOcCrop(id))&&otherCropsOn());}
@@ -14971,7 +15007,7 @@ function ShipLanding(props){
   var lineObj=SV2L_LINES.find(function(L){return L.id===line;});
   /* same step tabs as the Export Inspection start page (index.html .lg-* styles): Line › Product */
   var stepTabs=ce('ol',{className:'lg-stp sv2l-stp','aria-label':'Progress'},
-    [{n:1,l:'Line',st:line?'done':'cur',v:lineObj?lineObj.en+' · '+lineObj.ar:''},{n:2,l:'Product',st:line?'cur':'todo',v:''}].map(function(t){
+    [{n:1,l:'Department',st:line?'done':'cur',v:lineObj?lineObj.en+' · '+lineObj.ar:''},{n:2,l:'Product',st:line?'cur':'todo',v:''}].map(function(t){
       var inner=[ce('span',{key:'n',className:'lg-sn'},t.st==='done'?'✓':t.n),
         ce('span',{key:'l',className:'lg-sl'},t.l,t.st==='done'&&t.v?ce('small',null,t.v):null),
         t.st==='done'?ce('span',{key:'c',className:'lg-chg'},'Change'):null];
@@ -14981,7 +15017,7 @@ function ShipLanding(props){
     /* step 1: line cards, centred and stacked, styled like the Export Inspection line step */
     return ce('div',{className:'sv2l',ref:rootRef},
       ce('div',{className:'sv2l-pick'},
-        ce('div',{className:'sv2l-pickhd'},ce('h1',null,'Shipments'),ce('p',null,'Pick a line of business'+(seasonName?' · Season '+seasonName:''))),
+        ce('div',{className:'sv2l-pickhd'},ce('h1',null,'Shipments'),ce('p',null,'Pick a department'+(seasonName?' · Season '+seasonName:''))),
         stepTabs,
         ce('div',{className:'sv2l-lines'+(going?' going':'')},SV2L_LINES.map(function(L,i){
           var ps=allProds.filter(function(p){return lineOfProd(p.id)===L.id;});if(!ps.length)return null;
@@ -16528,7 +16564,7 @@ function VisionCrumb(props){
     ce('span',{className:'vcr-s vcr-pr vcr-fix'},ce('span',{className:'vcr-dot',style:{background:crop.color}}),crop.name));
   function back(seed){if(visionCrumbGuard&&!visionCrumbGuard())return;if(visionCrumbCtx.nav)visionCrumbCtx.nav(seed);}
   return ce('nav',{className:'vcr'+(props.className?' '+props.className:''),'aria-label':'Location'},
-    glass&&ce('button',{type:'button',className:'vcr-s vcr-line',title:'Change line',onClick:function(){back(null);}},lnName),
+    glass&&ce('button',{type:'button',className:'vcr-s vcr-line',title:'Change department',onClick:function(){back(null);}},lnName),
     glass&&ce('i',{className:'vcr-line','aria-hidden':'true'},'›'),
     locked?ce('span',{className:'vcr-s vcr-ph vcr-fix',style:{color:ph.color}},ph.name)
       :ce('button',{type:'button',className:'vcr-s vcr-ph',title:'Change packhouse',style:{color:ph.color},onClick:function(){back(glass?{line:ln}:null);}},ph.name),
@@ -17950,7 +17986,7 @@ function App(){
       /* ── POTATOES (Pivots) → pivots.js. Never falls through to the orchards paths below. */
       if((newBatch.crop||'').toLowerCase()==='potatoes'){
         var _pv=PIVOTS('potatoes');
-        if(!_pv||!_pv.save){if(onDone){onDone('RETRY:The Pivots module didn\u2019t load \u2014 refresh the page and tap Save again. Nothing was saved; your form is kept.');onDone=null;}return;}
+        if(!_pv||!_pv.save){if(onDone){onDone('RETRY:The Field crops module didn\u2019t load \u2014 refresh the page and tap Save again. Nothing was saved; your form is kept.');onDone=null;}return;}
         var _cb=onDone; onDone=null;
         try{return _pv.save(newBatch,{isEditMode:isEditMode,userId:userId,seasonId:seasonId,onDone:_cb,
           buildMangoSavePayload:buildMangoSavePayload,mangoServerErrMsg:mangoServerErrMsg,refreshBatchesById:refreshBatchesById});}
