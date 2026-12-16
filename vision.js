@@ -438,7 +438,7 @@ function InspectionForm(props){
       return t;
     }catch(e){return Math.random().toString(36).slice(2,7);}
   })()).current;
-  var draftKey='dalos_draft_'+(packhouse.id||'')+'_'+cropId+(isEdit&&batch?'_'+batch.id:'_new')+'_'+tabId;
+  var draftKey='dalos_draft_'+(packhouse.id||'')+'_'+cropId+(isEdit&&batch?'_'+batch.id:'_new_'+(config.activeSeasonId||''))+'_'+tabId; /* new drafts are per season */
   /* Stable UUID for this form instance — used to upsert a single Supabase draft row.
      Stored in sessionStorage so "Add more pallets" continuation reuses the same row. */
   var sDraftSavedAt=useState(null); var draftSavedAt=sDraftSavedAt[0]; var setDraftSavedAt=sDraftSavedAt[1];
@@ -452,7 +452,7 @@ function InspectionForm(props){
   function afterAutosave(fn){Promise.resolve(autosaveInFlightRef.current).then(fn,fn);}
   var draftIdRef=React.useRef((function(){
     try{
-      var suffix=isEdit&&batch?('_edit_'+batch.id):('_new_'+tabId);
+      var suffix=isEdit&&batch?('_edit_'+batch.id):('_new_'+(config.activeSeasonId||'')+'_'+tabId);
       var k='dalos_draftid_'+(packhouse.id||'')+'_'+(cropId||'grapes')+suffix;
       /* a restored draft keeps its own row — this form takes it over, so Save/Discard clean THAT row up
          (was: a new row; the restored one survived a save and the banner came back, inviting a duplicate) */
@@ -725,18 +725,36 @@ function InspectionForm(props){
      inspection's rows here — a single uncapped .eq query, fast even on a weak connection.
      Skipped for new inspections and when a recovery draft is present (the draft's checklist
      takes priority and is applied by the recovery effect above). */
+  /* EDIT-LOAD GUARD (same as pivots.js): Save rewrites the pallets and the label checklist, so it stays closed until both
+     were read. A failed read used to be saved back as empty. */
+  var ldRef=React.useRef(null); if(!ldRef.current) ldRef.current=isEdit?{pallets:'wait',ticks:'wait'}:{};
+  var ldMsg=React.useRef(false); /* our own message is on screen */
+  var sLdN=useState(0); var ldTry=sLdN[0]; var setLdTry=sLdN[1];
+  function ldSet(k,st){ldRef.current[k]=st;
+    if(st==='fail'){ldMsg.current=true;setSaveStatus('error');setSaveErrMsg(LOAD_FAIL_MSG);}
+    else if(ldMsg.current&&Object.keys(ldRef.current).every(function(x){return ldRef.current[x]==='ok';})){ldMsg.current=false;setSaveStatus('idle');setSaveErrMsg('');}}
+  function ldBlock(){ /* true = do not save yet */
+    var L=ldRef.current,ks=Object.keys(L).filter(function(k){return L[k]!=='ok';});if(!ks.length)return false;
+    var bad=ks.filter(function(k){return L[k]==='fail';});
+    ldMsg.current=true;setSaveStatus('error');setSaveErrMsg(bad.length?LOAD_FAIL_MSG+' Loading it again now, tap Save in a moment.':'Still loading the saved inspection. Wait a moment, then tap Save.');
+    if(bad.length){bad.forEach(function(k){L[k]='wait';});setLdTry(function(n){return n+1;});}
+    return true;
+  }
   React.useEffect(function(){
-    if(!isEdit||!batch||!batch.id||props.recoveryDraft) return;
+    if(!isEdit||!batch||!batch.id||ldRef.current.ticks==='ok') return;
+    if(props.recoveryDraft){ldSet('ticks','ok');return;}
     supabase.from('inspection_sticker_checks').select('field_key,confirmed').eq('inspection_id',batch.id)
       .then(function(r){
-        if(r.error||!r.data||!r.data.length) return;
+        if(r.error||!r.data){ldSet('ticks','fail');return;}
+        ldSet('ticks','ok');
+        if(!r.data.length) return;
         setStickerChecks(function(prev){
           var sc=Object.assign({},prev);
           r.data.forEach(function(c){sc[c.field_key]=c.confirmed;});
           return sc;
         });
-      });
-  },[]);
+      },function(){ldSet('ticks','fail');});
+  },[ldTry]);
   var totalChecks=Object.keys(stickerChecks).length;
   var doneChecks=Object.values(stickerChecks).filter(Boolean).length;
 
@@ -830,12 +848,22 @@ function InspectionForm(props){
   /* Assigned HERE, after every useState above, not up beside the effect: these are
      `var`s, so at the effect's position they are still hoisted-undefined and the
      snapshot would capture nothing. */
-  snapRef.current={lot:lot,date:date,variety:variety,category:category,varietyType:varietyType,variety2:variety2,category2:category2,client:client,country:country,farm:farm,farm2:farm2,farm3:farm3,farm4:farm4,additionalFarms:additionalFarms,plot:plot,plot2:plot2,plot3:plot3,plot4:plot4,container:container,cls:cls,wax:wax,packing:packing,labelling:labelling,cartonCompany:cartonCompany,cartonCompany2:cartonCompany2,cartonColor:cartonColor,pallets:pallets,decision:decision,
+  snapRef.current={seasonId:config.activeSeasonId||null,lot:lot,date:date,variety:variety,category:category,varietyType:varietyType,variety2:variety2,category2:category2,client:client,country:country,farm:farm,farm2:farm2,farm3:farm3,farm4:farm4,additionalFarms:additionalFarms,plot:plot,plot2:plot2,plot3:plot3,plot4:plot4,container:container,cls:cls,wax:wax,packing:packing,labelling:labelling,cartonCompany:cartonCompany,cartonCompany2:cartonCompany2,cartonColor:cartonColor,pallets:pallets,decision:decision,
     traceCodes:traceCodes,ggn:ggn,phCode:phCode,farmCode:farmCode,netWt:netWt,
     importer:importer,importerAddr:importerAddr,stickerImg:stickerImg,
     extraLabels:extraLabels,hdrLocked:hdrLocked,stickerChecks:stickerChecks,
     cartonType:cartonType,grpSessionId:grpSessionId||null};
-  var sDeletedPallets=useState([]); var deletedPalletIds=sDeletedPallets[0]; var setDeletedPalletIds=sDeletedPallets[1];
+  var sDeletedPallets=useState((isEdit&&props.recoveryDraft&&props.recoveryDraft.deletedPalletIds)||[]); var deletedPalletIds=sDeletedPallets[0]; var setDeletedPalletIds=sDeletedPallets[1];
+  snapRef.current.deletedPalletIds=deletedPalletIds;
+  /* saved samples removed on an edit (grapes save deletes them; the atomic RPCs drop missing samples themselves) */
+  var sDeletedRows=useState((isEdit&&props.recoveryDraft&&props.recoveryDraft.deletedRowIds)||[]); var deletedRowIds=sDeletedRows[0]; var setDeletedRowIds=sDeletedRows[1];
+  snapRef.current.deletedRowIds=deletedRowIds;
+  /* LOST-REPLY GUARD: a draft remembers when its form was opened (= inspections.draft_started_at). A restored one may already
+     have reached the server, so its next Save looks for that inspection first. The completion timer still starts now. */
+  var formTimerRef=React.useRef(new Date());
+  var openedRef=React.useRef(false); if(!openedRef.current){openedRef.current=true;var _op=!isEdit&&(_d.saveTried||(props.recoveryDraft||{}).saveTried);
+    if(_op&&!isNaN(Date.parse(_op))){formOpenedAtRef.current=new Date(_op);if(!SENT_SAVES[_op])SENT_SAVES[_op]=Promise.resolve();}}
+  snapRef.current.saveTried=isEdit?undefined:formOpenedAtRef.current.toISOString();
   var sMovedOut=useState([]); var movedOut=sMovedOut[0]; var setMovedOut=sMovedOut[1];
   var sRemovedP=useState([]); var removedPallets=sRemovedP[0]; var setRemovedPallets=sRemovedP[1];
   var sActivePallet=useState(0); var activePalletIdx=sActivePallet[0]; var setActivePalletIdx=sActivePallet[1];
@@ -901,12 +929,13 @@ function InspectionForm(props){
 
   /* Load sample rows + defect readings from DB when editing */
   React.useEffect(function(){
-    if(!isEdit||!batch||!batch.id) return;
+    if(!isEdit||!batch||!batch.id||ldRef.current.pallets==='ok') return;
     fetchMovedOut(batch.id).then(setMovedOut);
     fetchRemoved(batch.id).then(setRemovedPallets);
     supabase.from('pallets').select('*').eq('inspection_id',batch.id).order('pallet_number')
       .then(function(pr){
-        if(pr.error||!pr.data||pr.data.length===0) return;
+        if(pr.error||!pr.data){ldSet('pallets','fail');return;}
+        if(pr.data.length===0){ldSet('pallets','ok');return;}
         pr.data.sort(function(a,b){return palletNoCmp(a.pallet_number,b.pallet_number);});   /* numeric order: 1,2,…,10 (DB text order puts 10 after 1) */
         var palletIds=pr.data.map(function(p){return p.id;});
         supabase.from('sample_rows').select('*,sample_defect_readings(value,defects(key))')
@@ -914,7 +943,8 @@ function InspectionForm(props){
           .then(function(sr){
             /* NOTE: do NOT early-return when sr.data is empty — a pallet with
                no sample rows yet is still a valid pallet that should be shown */
-            if(sr.error) return;
+            if(sr.error||!sr.data){ldSet('pallets','fail');return;}
+            ldSet('pallets','ok');
             var srData=sr.data||[];
             var newPallets=pr.data.map(function(pal){
               var palRows=srData.filter(function(row){return row.pallet_id===pal.id;});
@@ -952,6 +982,9 @@ function InspectionForm(props){
                 rows:rows.length?rows:[newRow(pal.pallet_number)]
               };
             });
+            /* restoring a draft: the draft's pallets are already on screen — loading the saved ones over them lost
+               every unsaved pallet/bag value (Tarek 2026-12-16) */
+            if(props.recoveryDraft&&(props.recoveryDraft.pallets||[]).length){console.log('[DalOS] Draft restored — saved pallets not loaded over it');return;}
             if(newPallets.length>0){setPallets(newPallets);setActivePalletIdx(0);
               /* Repair header/pallet trace-code desync: merge any trace code assigned to a
                  pallet but missing from the session (header) list, so the Trace Codes card
@@ -971,10 +1004,10 @@ function InspectionForm(props){
               });
             }
             console.log('[DalOS] Loaded',newPallets.length,'pallets for edit');
-          });
+          }).then(null,function(e){console.error('[DalOS] Load edit samples error:',e);ldSet('pallets','fail');});
       })
-      .catch(function(e){console.error('[DalOS] Load edit samples error:',e);});
-  },[]);
+      .then(null,function(e){console.error('[DalOS] Load edit samples error:',e);ldSet('pallets','fail');});
+  },[ldTry]);
 
   /* derived: all rows across all pallets (for averages, totals, save) */
   var allRows=pallets.reduce(function(acc,p){return acc.concat(p.rows);},[]);
@@ -983,6 +1016,7 @@ function InspectionForm(props){
   /* Extra label stickers — each: {img:'', checks:{}} */
   var sExtraLabels=useState(batch&&batch.extraLabels?batch.extraLabels:[]);
   var extraLabels=sExtraLabels[0]; var setExtraLabels=sExtraLabels[1];
+  snapRef.current.extraLabels=extraLabels; /* declared after the snapshot above, so it was always saved empty */
   function addExtraLabel(){if(extraLabels.length>=1) return;markDirty();setExtraLabels(function(prev){return prev.concat([{img:'',checks:{}}]);});}
   function removeExtraLabel(idx){markDirty();setExtraLabels(function(prev){return prev.filter(function(_,i){return i!==idx;});});}
   function setExtraLabelImg(idx,v){markDirty();setExtraLabels(function(prev){return prev.map(function(l,i){return i!==idx?l:Object.assign({},l,{img:v});});});}
@@ -1025,11 +1059,33 @@ function InspectionForm(props){
      On save we assert this hasn't changed. If another device saved first,
      we get 0 rows updated and show a clear conflict error. */
   var loadedVersionRef=React.useRef(isEdit&&batch?batch.savedAt:null);
+  /* save conflict: what the inspection looked like when opened (to list what others changed) + the open question */
+  var conflBaseRef=React.useRef(null); var dirtyNowRef=React.useRef(false); dirtyNowRef.current=isDirty;
+  var sConfl=useState(null); var confl=sConfl[0]; var setConfl=sConfl[1]; var conflIdRef=React.useRef(batch?batch.id:null);
+  React.useEffect(function(){
+    if(!isEdit||!batch||!batch.id) return; var alive=true;
+    conflictSnap(batch.id).then(function(b){
+      if(!alive||!b) return; conflBaseRef.current=b;
+      /* the list was out of date when Edit was tapped: open the current version before anything is typed */
+      if(!sameVersion(b.updated_at,loadedVersionRef.current)&&Date.parse(b.updated_at)>(Date.parse(loadedVersionRef.current||'')||0)&&!dirtyNowRef.current&&!props.recoveryDraft&&!restoredDraft&&props.onReopenLatest) props.onReopenLatest(batch.id,b.updated_at);
+    },function(){});
+    return function(){alive=false;};
+  },[]);
+  function conflictPanel(isBag){
+    return confl&&ce(ConflictAsk,{id:confl.id,base:conflBaseRef.current,loaded:loadedVersionRef.current,config:config,isBag:isBag,meId:props.currentUser&&(props.currentUser.id||props.currentUser.userId),
+      onClose:function(){setConfl(null);},
+      onLoad:function(cur){try{localStorage.removeItem(draftKey);}catch(e){}dalosClearConflicts(confl.id);props.onReopenLatest&&props.onReopenLatest(confl.id,cur.updated_at);},
+      onKeep:function(cur){ /* their explicit choice, for the version they were just shown: a newer one asks again */
+        dalosClearConflicts(confl.id);delete DALOS_LAST_DISPATCH[confl.id];
+        loadedVersionRef.current=cur.updated_at;conflBaseRef.current=cur;setConfl(null);setSaveStatus('idle');setSaveErrMsg('');
+        seasonConfirmedRef.current=true;handleSave();}});
+  }
 
   function handleSave(){
     if(isSaving) return; /* prevent double-save */
     /* If pre-filled from LOT and inspector hasn't confirmed identity fields, warn once */
     if(preFilled&&!allUnitConfirmed()&&!unitConfirmWarn){setUnitConfirmWarn(true);return;}
+    if(ldBlock()) return;
     var errs=[];
     if(cropId!=='grapes'&&!lot.trim()) errs.push('LOT No');
     if(cropId==='grapes'){
@@ -1157,8 +1213,9 @@ function InspectionForm(props){
       /* Explicit, user-confirmed pallet deletions (citrus/pomegranate atomic edit).
          The edit RPC deletes ONLY these ids — never by absence from the payload. */
       deletedPalletIds:deletedPalletIds||[],
+      deletedRowIds:deletedRowIds||[],
       /* Audit timing — for draft_started_at + completion_minutes (only used on new inserts) */
-      formOpenedAt:formOpenedAtRef.current,
+      formOpenedAt:formOpenedAtRef.current,timerStart:formTimerRef.current,
       /* DB-ready structure: pallets with their sample rows */
       /* Pallet trace chips are limited to codes still in the header list (a renamed/removed header code
          used to linger on pallets — GR-DUMMY-0101 TS-7102). */
@@ -1211,30 +1268,14 @@ function InspectionForm(props){
         return;
       }
       if(err==='CONFLICT'){
-        /* Optimistic lock conflict — another device saved this session first.
-           AUTO-REFRESH the optimistic-lock version immediately: refetch the
-           current updated_at into loadedVersionRef so the inspector's NEXT save
-           validates against the live version instead of the stale one. Without
-           this, a re-tap re-sends the same stale loaded_version and conflicts
-           again — the runaway CONFLICT loop seen in prod. (Manual Refresh stays.) */
-        try { if(typeof refreshBatchesById==='function') refreshBatchesById([realId]); } catch(e){}
-        var _conflictId=(isEdit&&batch&&batch.id)?batch.id:realId;
-        if(_conflictId){
-          try{
-            supabase.from('inspections').select('updated_at').eq('id',_conflictId).single().then(function(r){
-              if(r&&r.data&&r.data.updated_at){ loadedVersionRef.current=r.data.updated_at; }
-            }).catch(function(){});
-          }catch(e){}
-        }
-        if(!isEdit){
-          setSavePending(false);
-          setSaveFailed('This session was updated on another device. We\u2019ve reloaded the latest version — review your entries, then save again.');
-          setIsSaving(false);
-          return;
-        }
+        /* Another device saved this inspection first. The lock version is deliberately NOT refreshed here: doing that let a
+           second tap overwrite the other device's work. The person chooses in ConflictAsk. */
+        conflIdRef.current=(isEdit&&batch&&batch.id)||realId||newBatch.id;
+        setSavePending(false);setSaveFailed(null);
         setSaveStatus('error');
-        setSaveErrMsg('This session was updated on another device. We\u2019ve reloaded the latest version — review your changes, then tap Save again.');
+        setSaveErrMsg('Not saved: this inspection was changed on another device after you opened it.');
         setIsSaving(false);
+        if(conflIdRef.current) setConfl({id:conflIdRef.current});
         return;
       }
       if(err){
@@ -1257,6 +1298,9 @@ function InspectionForm(props){
       }
       /* Show the real DB-assigned session ID on the confirmation screen */
       if(!isEdit&&realId){
+        /* saved: whatever is typed next in this form ("Add another unit") is a different inspection */
+        loadedVersionRef.current=null;
+        formOpenedAtRef.current=new Date();formTimerRef.current=new Date();
         setSavePending(false);
         setSavedInspId(realId);
         setSavedLot(cropId==='grapes'?realId:(newBatch.lot||realId));
@@ -1304,7 +1348,7 @@ function InspectionForm(props){
           });});
           /* Clear sessionStorage key so next form gets a fresh draftId */
           try{
-            var suffix=isEdit&&batch?('_edit_'+batch.id):('_new_'+tabId);
+            var suffix=isEdit&&batch?('_edit_'+batch.id):('_new_'+(config.activeSeasonId||'')+'_'+tabId);
             sessionStorage.removeItem('dalos_draftid_'+(packhouse.id||'')+'_'+(cropId||'grapes')+suffix);
           }catch(e){}
         }
@@ -1319,8 +1363,9 @@ function InspectionForm(props){
       /* Edit mode: keep isSaving=true during 1.8s so user can't double-save */
       if(isEdit){
         /* citrus/pom: the atomic edit RPC already deleted these (deleted_pallet_ids) inside its transaction —
-           don't run a second, non-atomic delete. Grapes (legacy) and mango still rely on this path. */
-        if(cropId!=='citrus'&&cropId!=='pomegranate'&&deletedPalletIds&&deletedPalletIds.length>0){
+           don't run a second, non-atomic delete. Same for grapes; mango still relies on this path. */
+        var _delInSave=cropId==='citrus'||cropId==='pomegranate'||(cropId==='grapes'&&GRAPES_ONE_STEP);
+        if(!_delInSave&&deletedPalletIds&&deletedPalletIds.length>0){
           var toDelete=deletedPalletIds.slice();
           setDeletedPalletIds([]);
           supabase.from('sample_rows').delete().in('pallet_id',toDelete)
@@ -1331,7 +1376,8 @@ function InspectionForm(props){
                  ran before this delete and kept the removed pallet's samples/critical — GR-DUMMY-0102) */
               try{ supabase.rpc('refresh_inspection_stored_aggregates',{p_id:realId}).then(function(){},function(){}); }catch(e){}});
         }
-        if(cropId==='citrus'||cropId==='pomegranate') setDeletedPalletIds([]);
+        if(_delInSave) setDeletedPalletIds([]);
+        setDeletedRowIds([]);
         setTimeout(function(){setIsSaving(false);setSaveStatus('idle');onClose();},1800);
       } else {
         setIsSaving(false);
@@ -1624,7 +1670,7 @@ function InspectionForm(props){
   function updateRowField(pIdx,rId,field,val){setIsDirty(true);setPallets(function(prev){return prev.map(function(p,i){if(i!==pIdx)return p;return Object.assign({},p,{rows:p.rows.map(function(r){if(r.id!==rId)return r;var o=Object.assign({},r);o[field]=val;return o;})});});});}
   function updateRowDefect(pIdx,rId,key,val){setIsDirty(true);setPallets(function(prev){return prev.map(function(p,i){if(i!==pIdx)return p;return Object.assign({},p,{rows:p.rows.map(function(r){if(r.id!==rId)return r;return Object.assign({},r,{defects:Object.assign({},r.defects,function(){var o={};o[key]=val;return o;}())});})});});});}
   function updateRowExtra(pIdx,rId,key,val){setIsDirty(true);setPallets(function(prev){return prev.map(function(p,i){if(i!==pIdx)return p;return Object.assign({},p,{rows:p.rows.map(function(r){if(r.id!==rId)return r;return Object.assign({},r,{extraFields:Object.assign({},r.extraFields||{},function(){var o={};o[key]=val;return o;}())});})});});});}
-  function removeRow(pIdx,rId){setPallets(function(prev){return prev.map(function(p,i){if(i!==pIdx)return p;var nr=p.rows.filter(function(r){return r.id!==rId;});return Object.assign({},p,{rows:nr.length?nr:[newRow(p.palletNo)]});});});}
+  function removeRow(pIdx,rId){if(isEdit&&typeof rId==='string'&&rId.indexOf('new-')!==0){setDeletedRowIds(function(l){return l.indexOf(rId)<0?l.concat([rId]):l;});setIsDirty(true);}setPallets(function(prev){return prev.map(function(p,i){if(i!==pIdx)return p;var nr=p.rows.filter(function(r){return r.id!==rId;});return Object.assign({},p,{rows:nr.length?nr:[newRow(p.palletNo)]});});});}
   /* ── Grapes pallet helpers ── */
   function updatePalletLabel(pIdx,val){setIsDirty(true);/* normalise a typed prefix in any case ('ts-8101' -> 'TS-8101') so the duplicate check and the saved number agree */var _pf=(packhouse&&packhouse.palletPrefix)||'';if(_pf&&typeof val==='string'&&val.toUpperCase().indexOf(_pf.toUpperCase())===0&&val.indexOf(_pf)!==0)val=_pf+val.slice(_pf.length);setPallets(function(prev){return prev.map(function(p,i){return i!==pIdx?p:Object.assign({},p,{palletLabel:val});});});}
   /* Keep pallet trace chips in step with the header list: renaming a header code renames it on every
@@ -1899,7 +1945,7 @@ function InspectionForm(props){
     /* Validation & dirty tracking */
     setValidErrs([]);setIsDirty(false);setShowDraftBanner(false);
     /* Reset audit timer — this becomes a brand-new draft so completion_minutes restarts here */
-    if(formOpenedAtRef&&formOpenedAtRef.current!==undefined) formOpenedAtRef.current=new Date();
+    formOpenedAtRef.current=new Date();formTimerRef.current=new Date();
     /* Close the new-pallet/new-session modal */
     setShowNP(false);
   }
@@ -2022,18 +2068,18 @@ function InspectionForm(props){
         hasCrit&&ce('span',{className:'badge badge-fail',style:{flexShrink:0,fontSize:10}},'Crit'),
         /* Draft indicator: synced / failed / pending */
         draftSyncFailed
-          ?ce('span',{title:'Cloud backup failed - data safe locally. Will retry.',style:{fontSize:10,color:'#e09b2d',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center',gap:3,cursor:'default'}},
+          ?ce('span',{className:'ft-note',title:'Cloud backup failed - data safe locally. Will retry.',style:{fontSize:10,color:'#e09b2d',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center',gap:3,cursor:'default'}},
               '\u26A0\uFE0F Draft not synced'
             )
           :draftSavedAt
-          ?ce('span',{style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center',gap:3}},
+          ?ce('span',{className:'ft-note',style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center',gap:3}},
               ce('span',{style:{fontSize:11}},'\uD83D\uDCBE'),
               'Autosaved '+draftSavedAt
             )
-          :isDirty&&dalosDraftHasContent(snapRef.current)&&ce('span',{style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0}},'⋯ Saving draft…'),
+          :isDirty&&dalosDraftHasContent(snapRef.current)&&ce('span',{className:'ft-note',style:{fontSize:10,color:'var(--text3)',whiteSpace:'nowrap',flexShrink:0}},'⋯ Saving draft…'),
         /* PDF download buttons — show in edit mode or after save */
-        (isEdit||savedLot)&&ce('button',{className:'btn btn-sm',title:'Download client-facing PDF report',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('client');}},'\u2193 Client PDF'),
-        (isEdit||savedLot)&&ce('button',{className:'btn btn-sm',title:'Download internal inspection record PDF',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('internal');}},'\u2193 Internal PDF'),
+        (isEdit||savedLot)&&ce('button',{className:'btn btn-sm ft-pdf',title:'Download client-facing PDF report',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('client');}},'\u2193 Client PDF'),
+        (isEdit||savedLot)&&ce('button',{className:'btn btn-sm ft-pdf',title:'Download internal inspection record PDF',style:{background:'var(--bg2)',border:'1px solid var(--border2)',color:'var(--text2)',fontSize:11,flexShrink:0,display:'inline-flex',alignItems:'center',gap:4},onClick:function(){generatePDF('internal');}},'\u2193 Internal PDF'),
         cropId==='grapes'
         ?ce('button',{className:'btn btn-sm form-topbar-newpallet',style:{background:'#eef4ff',border:'1px solid #a0b8e8',color:'#2a5aa0',fontWeight:500,flexShrink:0,whiteSpace:'nowrap'},onClick:function(){addPalletSameLOT();}},'+ Pallet')
         :ce('button',{className:'btn btn-sm form-topbar-newpallet',style:{background:'#eef4ff',border:'1px solid #a0b8e8',color:'#2a5aa0',fontWeight:500,flexShrink:0,whiteSpace:'nowrap'},onClick:function(){if(isEdit){addPalletSameLOT();}else{setShowNP(true);}}}, isEdit?'+ Pallet':'New pallet'),
@@ -2048,11 +2094,11 @@ function InspectionForm(props){
         ),
         /* Connection status pill */
         isReconnecting
-          ?ce('span',{style:{fontSize:11,fontWeight:500,padding:'3px 8px',borderRadius:4,background:'#FAEEDA',border:'0.5px solid #FAC775',color:'#854F0B',flexShrink:0,display:'inline-flex',alignItems:'center',gap:4}},
+          ?ce('span',{className:'ft-note',style:{fontSize:11,fontWeight:500,padding:'3px 8px',borderRadius:4,background:'#FAEEDA',border:'0.5px solid #FAC775',color:'#854F0B',flexShrink:0,display:'inline-flex',alignItems:'center',gap:4}},
               ce('span',{style:{width:6,height:6,borderRadius:'50%',background:'#BA7517',display:'inline-block'}}),
               'Reconnecting\u2026')
           :!isOnline
-          ?ce('span',{style:{fontSize:11,fontWeight:500,padding:'3px 8px',borderRadius:4,background:'#FCEBEB',border:'0.5px solid #F7C1C1',color:'#A32D2D',flexShrink:0,display:'inline-flex',alignItems:'center',gap:4}},
+          ?ce('span',{className:'ft-note',style:{fontSize:11,fontWeight:500,padding:'3px 8px',borderRadius:4,background:'#FCEBEB',border:'0.5px solid #F7C1C1',color:'#A32D2D',flexShrink:0,display:'inline-flex',alignItems:'center',gap:4}},
               ce('span',{style:{width:6,height:6,borderRadius:'50%',background:'#E24B4A',display:'inline-block'}}),
               'Offline')
           :null
@@ -2070,6 +2116,7 @@ function InspectionForm(props){
       ce('button',{onClick:function(){setValidErrs([]);},style:{background:'transparent',border:'none',color:'var(--red)',cursor:'pointer',fontSize:18,lineHeight:1,padding:'0 4px',flexShrink:0,opacity:.7},title:'Dismiss'},'\u00d7')
     ),
     /* Save status — fixed banner below topbar so user always sees saving/saved/error feedback */
+    conflictPanel(false),
     seasonConfirm&&ce('div',{style:{position:'fixed',inset:0,zIndex:60,background:'rgba(26,26,23,.42)',display:'flex',alignItems:'center',justifyContent:'center',padding:16},onClick:function(){setSeasonConfirm(null);}},
       ce('div',{onClick:function(e){e.stopPropagation();},style:{background:'var(--card)',border:'1px solid var(--border)',borderRadius:'var(--r2)',width:'100%',maxWidth:420,padding:'20px 22px',boxShadow:'0 12px 40px rgba(26,26,23,.28)'}},
         ce('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:12}},
@@ -2104,16 +2151,8 @@ function InspectionForm(props){
       ),
       saveStatus==='error'&&saveErrMsg.indexOf('another device')>=0
         ?ce('button',{onClick:function(){
-            setSaveStatus('idle');setSaveErrMsg('');
-            if(isEdit&&batch&&batch.id){
-              supabase.from('inspections').select('updated_at').eq('id',batch.id).single().then(function(r){
-                if(r.data&&r.data.updated_at){
-                  loadedVersionRef.current=r.data.updated_at;
-                  try{if(typeof refreshBatchesById==='function') refreshBatchesById([batch.id]);}catch(e){}
-                }
-              });
-            }
-          },style:{background:'var(--red)',color:'#fff',border:'none',cursor:'pointer',fontSize:11,padding:'4px 11px',borderRadius:4,fontWeight:600,flexShrink:0,whiteSpace:'nowrap'}},'\u21ba Refresh')
+            var _cid=conflIdRef.current;if(_cid)setConfl({id:_cid});
+          },style:{background:'var(--red)',color:'#fff',border:'none',cursor:'pointer',fontSize:11,padding:'4px 11px',borderRadius:4,fontWeight:600,flexShrink:0,whiteSpace:'nowrap'}},'See what changed')
         :saveStatus==='error'&&ce('button',{onClick:function(){setSaveStatus('idle');setSaveErrMsg('');},style:{background:'transparent',border:'1px solid var(--red-border)',color:'var(--red)',cursor:'pointer',fontSize:11,padding:'3px 9px',borderRadius:4,fontWeight:600,flexShrink:0}},'Dismiss')
     ),
     /* Offline / reconnecting warning banner — sticky below topbar */
@@ -3357,7 +3396,7 @@ null /* GGN, PH code, Farm code, Net weight moved to header — removed from sti
                         );
                       })(),
                       /* Delete */
-                      pRows.length>1?ce('button',{style:{background:'none',border:'none',cursor:'pointer',color:'var(--text3)',fontSize:14,padding:'0 2px'},onClick:function(i,id){return function(){setPallets(function(prev){return prev.map(function(p,pi){if(pi!==i)return p;return Object.assign({},p,{rows:p.rows.filter(function(r){return r.id!==id;})});});});};}(pIdx,row.id)},'×'):ce('div')
+                      pRows.length>1?ce('button',{style:{background:'none',border:'none',cursor:'pointer',color:'var(--text3)',fontSize:14,padding:'0 2px'},onClick:function(i,id){return function(){removeRow(i,id);};}(pIdx,row.id)},'×'):ce('div')
                     ),
                     /* ── Sample Specifics sub-row — teal accent between row and defects ── */
                     ce('div',{style:{display:'grid',gridTemplateColumns:'repeat(8,1fr)',gap:6,padding:'8px 14px',background:'#edf5e9',borderBottom:'1px solid #c2dbb9',borderLeft:'3px solid var(--accent)',width:'100%',boxSizing:'border-box'}},
@@ -4271,8 +4310,8 @@ null /* GGN, PH code, Farm code, Net weight moved to header — removed from sti
         )
       ),
       /* Rejection flow: reason + evidence panel (only when this save needs it) */
-      vrOn()&&decision==='R'&&window.VisionReject.needsPanel((batch||sGrpSession[0])?{id:batch?batch.id:sGrpSession[0]}:null,'R')&&window.VisionReject.RejectPanel({value:rejVal,onChange:setRejVal,cropId:cropId,packhouseId:packhouse&&packhouse.id,showErrors:validErrs.length>0,onDirty:function(){setIsDirty(true);}}),
-      rejAsk&&vrOn()&&window.VisionReject.ConfirmRejectModal({value:rejVal,cropId:cropId,inspectionId:batch?batch.id:sGrpSession[0],lot:lot,container:container,client:client,packhouseId:packhouse&&packhouse.id,onNo:function(){setRejAsk(false);},onYes:function(){setRejAsk(false);rejConfirmedRef.current=true;handleSave();}}),
+      vrOn()&&decision==='R'&&window.VisionReject.needsPanel((batch||sGrpSession[0])?{id:batch?batch.id:sGrpSession[0]}:null,'R')&&window.VisionReject.RejectPanel({value:rejVal,onChange:setRejVal,seasonId:config.activeSeasonId,cropId:cropId,packhouseId:packhouse&&packhouse.id,showErrors:validErrs.length>0,onDirty:function(){setIsDirty(true);}}),
+      rejAsk&&vrOn()&&window.VisionReject.ConfirmRejectModal({value:rejVal,seasonId:config.activeSeasonId,cropId:cropId,inspectionId:batch?batch.id:sGrpSession[0],lot:lot,container:container,client:client,packhouseId:packhouse&&packhouse.id,onNo:function(){setRejAsk(false);},onYes:function(){setRejAsk(false);rejConfirmedRef.current=true;handleSave();}}),
       /* SECOND SAVE BUTTON */
       ce('div',{style:{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:10,paddingBottom:24}},
         unitConfirmWarn&&ce('div',{style:{background:'var(--amber-bg)',border:'1px solid var(--amber-border)',borderRadius:8,padding:'10px 14px',fontSize:13,color:'var(--amber)',display:'flex',alignItems:'center',gap:8,alignSelf:'stretch'}},
@@ -4519,7 +4558,7 @@ function ContainerEditModal(props){
   return ce('div',{style:{position:'absolute',top:0,left:0,right:0,bottom:0,background:'rgba(0,0,0,.38)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:50,borderRadius:'var(--r2)'}},
     ce('div',{style:{background:'var(--card)',borderRadius:'var(--r2)',padding:'20px 22px',width:300,border:'1px solid var(--border)'}},
       ce('div',{style:{fontWeight:600,fontSize:14,marginBottom:4}},batch.container?'Edit container number':'Add container number'),
-      ce('div',{style:{fontSize:12,color:'var(--text3)',marginBottom:14}},'LOT '+batch.lot+' \u00b7 '+batch.variety),
+      ce('div',{style:{fontSize:12,color:'var(--text3)',marginBottom:14}},(batch.lot?'LOT '+batch.lot:batch.id)+' \u00b7 '+batch.variety),
       ce('div',{className:'form-label'},'Container No'),
       ce('input',{
         className:'form-input',
@@ -4562,7 +4601,7 @@ function MissingContainerRow(props){
     /* Col 1: Session ID + variety + client */
     ce('div',null,
       ce('div',{style:{fontWeight:600,fontSize:13,color:'var(--text)',marginBottom:2}},b.id),
-      ce('div',{style:{fontSize:11,color:'var(--text3)'}},(b.variety||'—')+' \u00b7 '+(b.client||'—'))
+      ce('div',{style:{fontSize:11,color:'var(--text3)'}},((PIVOTS(b.crop)?PIVOTS(b.crop).listing.varietyText(b):b.variety)||'—')+' \u00b7 '+(b.client||'—'))
     ),
     /* Col 2: Pallets (grapes) or LOT (other crops) */
     isGrapes
@@ -4604,7 +4643,183 @@ function MissingContainerRow(props){
   );
 }
 
+var LOAD_FAIL_MSG='Part of the saved inspection did not load, so saving now could erase it.';
+/* new saves already sent from this browser, by form opening time (= inspections.draft_started_at) */
+var SENT_SAVES={};
+function isNetErr(m){return /failed to fetch|load failed|networkerror|network request|timeout|aborted/i.test(m||'');}
+/* our own edit stamps (last_edited_at) until the save is confirmed, so saving again after a lost reply is not taken for another device */
+var OWN_EDITS={},OWN_FORM={};
+function isOwnEdit(id,at){return [].concat(OWN_EDITS[id]||[]).some(function(t){return sameVersion(at,t);});}
+/* One-call edit, all crops (Potatoes too, from pivots.js). If an earlier try of THIS open form did reach the server, the version it left is ours: use it, and reuse the
+   pallets it created instead of adding them twice. onOwn(payload, loadedVersion) = more clean-up for that case, resolves to an {error} to stop. Anything else keeps the old version, so a real change by another device is still a CONFLICT. */
+function sendEdit(fn,payload,form,onOwn){
+  var h=payload.inspection,id=h.id; form=String(form&&form.getTime?form.getTime():form);
+  if(OWN_FORM[id]!==form){OWN_FORM[id]=form;delete OWN_EDITS[id];}
+  function go(){
+    h.last_edited_at=new Date().toISOString();
+    OWN_EDITS[id]=[].concat(OWN_EDITS[id]||[],h.last_edited_at);
+    return supabase.rpc(fn,{payload:payload}).then(function(res){if(!res.error)delete OWN_EDITS[id];return res;});
+  }
+  if(!OWN_EDITS[id]) return go();
+  return supabase.from('inspections').select('updated_at,last_edited_at,pallets!pallets_inspection_id_fkey(id,pallet_number,created_at)').eq('id',id).limit(1).then(function(r){
+    if(r.error) return r;
+    var x=r.data&&r.data[0];
+    if(!x||!isOwnEdit(id,x.last_edited_at)) return go();
+    var from=h.loaded_version; reuseSentPallets(payload,x.pallets||[]);h.loaded_version=x.updated_at;
+    return onOwn?onOwn(payload,from).then(function(e){return e&&e.error?e:go();}):go();
+  });
+}
+/* pallets created after the form was opened and unknown to it = created by our lost try */
+function reuseSentPallets(payload,saved){
+  var known={},from=Date.parse(payload.inspection.loaded_version),list=payload.pallets||[];
+  list.forEach(function(p){if(p.pallet_id)known[p.pallet_id]=1;});
+  (payload.deleted_pallet_ids||[]).forEach(function(i){known[i]=1;});
+  var mine=saved.filter(function(p){return !known[p.id]&&Date.parse(p.created_at)>from;}).sort(function(a,b){return String(a.pallet_number).localeCompare(String(b.pallet_number),undefined,{numeric:true});});
+  list.forEach(function(p){
+    if(p.pallet_id) return;
+    /* typed number: same number; numbered by the server (sent empty): same order */
+    var i=p.pallet_number?mine.findIndex(function(m){return m.pallet_number===p.pallet_number;}):(mine.length?0:-1);
+    if(i<0) return;
+    p.pallet_id=mine[i].id;p.pallet_number=mine[i].pallet_number;mine.splice(i,1);
+  });
+  payload.deleted_pallet_ids=(payload.deleted_pallet_ids||[]).concat(mine.map(function(p){return p.id;}));
+}
+/* grapes: the whole inspection in one server call, like the other crops. false = the old step-by-step save (kept for one release) */
+var GRAPES_ONE_STEP=true;
+/* Did an earlier try of this NEW save reach the server? Resolves {none} | {row} | {stop:message} | {conflict:id} */
+function findEarlierSave(nb){
+  var key=nb.formOpenedAt.toISOString(),NO='No connection. Your data is still here. Check your connection and tap Save again.';
+  return Promise.race([SENT_SAVES[key].then(function(){return 1;},function(){return 1;}),new Promise(function(r){setTimeout(function(){r(0);},12000);})]).then(function(done){
+    if(!done) return {stop:'The first save is still on its way. Your data is still here. Wait a moment, then tap Save again.'};
+    return supabase.auth.getUser().then(function(u){
+      var uid=u.data&&u.data.user&&u.data.user.id; if(!uid) return {stop:NO};
+      return supabase.from('inspections').select('id,updated_at,last_edited_at,pallets!pallets_inspection_id_fkey(id,pallet_number)').eq('created_by',uid).eq('draft_started_at',key).order('created_at').limit(1).then(function(r){
+        if(r.error) return {stop:NO};
+        var x=r.data&&r.data[0]; if(!x) return {none:1};
+        console.log('[DalOS] First save had reached the server:',x.id);
+        /* edited since (or an old draft of a finished inspection): never update it without asking */
+        if(x.last_edited_at&&!sameVersion(x.updated_at,nb.loadedVersion)&&!isOwnEdit(x.id,x.last_edited_at)) return {conflict:x.id};
+        x.pallets=(x.pallets||[]).sort(function(a,b){return String(a.pallet_number).localeCompare(String(b.pallet_number),undefined,{numeric:true});});
+        return {row:x};
+      });
+    });
+  }).then(null,function(){return {stop:NO};});
+}
+/* citrus / pomegranate: the server numbers new pallets, so line the form's pallets up with the ones the first try created */
+function alignPallets(payload,found){
+  if(!found) return payload;
+  (payload.pallets||[]).forEach(function(p,i){if(!p.pallet_id&&found.pallets[i]){p.pallet_id=found.pallets[i].id;p.pallet_number=found.pallets[i].pallet_number;}});
+  payload.deleted_pallet_ids=(payload.deleted_pallet_ids||[]).concat(found.pallets.slice((payload.pallets||[]).length).map(function(p){return p.id;}));
+  return payload;
+}
+/* grapes: pallet numbers are typed, so after a lost reply the server matches them by number; pallets of the first try that are no longer in the form go */
+function dropExtraPallets(payload,found){
+  if(!found) return payload;
+  var ids={},nums={};
+  (payload.pallets||[]).forEach(function(p){if(p.pallet_id)ids[p.pallet_id]=1;nums[p.pallet_number]=1;});
+  payload.deleted_pallet_ids=(payload.deleted_pallet_ids||[]).concat(found.pallets.filter(function(p){return !ids[p.id]&&!nums[p.pallet_number];}).map(function(p){return p.id;}));
+  return payload;
+}
+/* ── SAVE CONFLICT (all products) ─────────────────────────────────────────────
+   Another device saved this inspection after it was opened here. The edit form keeps its OLD lock version, so a
+   second Save can never overwrite silently: the person sees what changed and picks one side. */
+function conflictSnap(id){
+  return supabase.from('inspections').select('*,pallets!pallets_inspection_id_fkey(*,sample_rows!sample_rows_pallet_id_fkey(*,sample_defect_readings(defect_id,value)))').eq('id',id).maybeSingle()
+    .then(function(r){if(r.error)throw new Error(r.error.message);return r.data||null;});
+}
+function sameVersion(a,b){var x=Date.parse(a||''),y=Date.parse(b||'');return !!x&&x===y;}
+var CONFLICT_SKIP={id:1,created_at:1,updated_at:1,created_by:1,last_edited_by:1,last_edited_at:1,decision_by:1,decision_at:1,draft_started_at:1,submitted_at:1,completion_minutes:1,avg_brix:1,avg_carton_weight:1,avg_total_defect:1,has_critical:1,pallets:1,season_id:1,product_id:1,trace_code:1,client_id:1};
+var CONFLICT_LBL={variety_id:['Variety','varietiesIdToName'],variety2_id:['Variety 2','varietiesIdToName'],class_id:['Class','classesIdToName'],sub_client_id:['Client','subClientsIdToName'],country_id:['Country','countriesIdToName'],farm_id:['Farm','farmsIdToName'],farm2_id:['Farm 2','farmsIdToName'],farm3_id:['Farm 3','farmsIdToName'],farm4_id:['Farm 4','farmsIdToName'],carton_type_id:['Carton type','cartonTypesIdToName'],
+  lot_number:['LOT No'],container_number:['Container No'],truck_no:['Truck No'],ph_code:['PH code'],ggn:['GGN'],packhouse_id:['Packhouse'],sticker_image_url:['Sticker photo'],transport_mode:['Shipment type'],net_weight:['Net weight'],trace_codes:['Trace codes'],reinspection_of:['Repeat of'],data_loggers:['Data loggers']};
+/* what differs between two snapshots, in words */
+function conflictDiff(a,b,config,isBag){
+  var out=[],emp=function(x){return x==null||x===''||(Array.isArray(x)&&!x.length);},S=function(x){return emp(x)?'':JSON.stringify(x);};
+  Object.keys(b).forEach(function(k){
+    if(CONFLICT_SKIP[k]||S(a[k])===S(b[k])) return;
+    var L=CONFLICT_LBL[k]||[k.charAt(0).toUpperCase()+k.slice(1).replace(/_id$/,'').replace(/_/g,' ')];
+    var V=function(x){if(emp(x))return 'empty';if(L[1])return ((config||{})[L[1]]||{})[x]||null;return typeof x==='object'||/_id$|_url$/.test(k)||String(x).length>40?null:String(x);};
+    var o=V(a[k]),n=V(b[k]);
+    out.push(L[0]+(o!=null&&n!=null?': '+o+' → '+n:' changed'));
+  });
+  function rows(p){var m={};((p&&p.sample_rows)||[]).forEach(function(r){var c={};Object.keys(r).forEach(function(k){if(!/^(id|pallet_id|inspection_id|created_at|updated_at|sample_defect_readings)$/.test(k)&&!emp(r[k]))c[k]=r[k];});
+    c._d=(r.sample_defect_readings||[]).filter(function(d){return +d.value;}).map(function(d){return d.defect_id+':'+(+d.value);}).sort();m[r.sample_number]=JSON.stringify(c,function(k,x){return x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce(function(z,y){z[y]=x[y];return z;},{}):x;});});return m;}
+  function by(s){var m={};(s.pallets||[]).forEach(function(p){m[p.pallet_number]=p;});return m;}
+  var pa=by(a),pb=by(b),nums=Object.keys(Object.assign({},pa,pb)).sort(function(x,y){return String(x).localeCompare(String(y),undefined,{numeric:true});});
+  nums.forEach(function(n){
+    var ra=rows(pa[n]),rb=rows(pb[n]),add=0,del=0,chg=[];
+    Object.keys(Object.assign({},ra,rb)).forEach(function(k){if(!(k in ra)){add++;if(isBag)out.push('Bag B'+k+' added');}else if(!(k in rb)){del++;if(isBag)out.push('Bag B'+k+' removed');}else if(ra[k]!==rb[k]){chg.push(k);if(isBag)out.push('Bag B'+k+' changed');}});
+    if(isBag) return;
+    if(!pa[n]){out.push('Pallet '+n+' added');return;} if(!pb[n]){out.push('Pallet '+n+' removed');return;}
+    var t=[];if(chg.length)t.push((chg.length>1?'samples ':'sample ')+chg.join(', ')+' changed');if(add)t.push(add+' sample'+(add>1?'s':'')+' added');if(del)t.push(del+' sample'+(del>1?'s':'')+' removed');
+    if(['container_number','trace_codes','actual_trace_code','carton_company'].some(function(k){return S(pa[n][k])!==S(pb[n][k]);}))t.push('pallet details changed');
+    if(t.length)out.push('Pallet '+n+': '+t.join(', '));
+  });
+  return out;
+}
+/* props: id, base (snapshot taken when the form opened), loaded (version this form holds), config, isBag, meId, onClose, onLoad(cur), onKeep(cur) */
+function ConflictAsk(props){
+  var s=React.useState({st:'load'});var v=s[0];var setV=s[1];var s2=React.useState('');var busy=s2[0];var setBusy=s2[1];var s3=React.useState(0);var n=s3[0];var setN=s3[1];
+  React.useEffect(function(){var alive=true;setV({st:'load'});
+    conflictSnap(props.id).then(function(cur){
+      if(!cur) return {st:'gone'};
+      var known=!!props.base&&sameVersion(props.base.updated_at,props.loaded),who=null;
+      if(cur.last_edited_by&&Math.abs(Date.parse(cur.updated_at)-Date.parse(cur.last_edited_at||0))<60000) who=cur.last_edited_by;
+      var r={st:'ok',cur:cur,list:known?conflictDiff(props.base,cur,props.config,props.isBag):null,who:who===props.meId&&who?'you, in another tab or device':''};
+      if(!who||r.who) return r;
+      return supabase.from('users').select('full_name').eq('id',who).maybeSingle().then(function(u){r.who=(u.data&&u.data.full_name)||'';return r;},function(){return r;});
+    }).then(function(r){if(alive)setV(r);},function(){if(alive)setV({st:'err'});});
+    return function(){alive=false;};},[props.id,n]);
+  React.useEffect(function(){if(!busy)return;var t=setTimeout(function(){setBusy('');setV({st:'err'});},12000);return function(){clearTimeout(t);};},[busy]);
+  React.useEffect(function(){function k(e){if(e.key==='Escape'&&!busy){e.stopPropagation();props.onClose();}}document.addEventListener('keydown',k,true);return function(){document.removeEventListener('keydown',k,true);};},[busy]);
+  var ok=v.st==='ok',at='';if(ok){var d=new Date(v.cur.updated_at);at=(d.toDateString()===new Date().toDateString()?'':d.toLocaleDateString('en-GB',{day:'numeric',month:'short'})+' ')+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});}
+  var p=function(t,x){return ce('div',{style:Object.assign({fontSize:13,color:'var(--text2)',lineHeight:1.55,marginBottom:12},x||{})},t);};
+  var LM=8,L=(ok&&v.list)||[];
+  return ce('div',{role:'dialog','aria-modal':'true','aria-label':'Changed on another device',style:{position:'fixed',inset:0,zIndex:90,background:'rgba(26,26,23,.42)',display:'flex',alignItems:'center',justifyContent:'center',padding:16}},
+    ce('div',{style:{background:'var(--card)',border:'1px solid var(--border)',borderRadius:'var(--r2)',width:'100%',maxWidth:460,maxHeight:'calc(100vh - 32px)',overflowY:'auto',padding:'20px 22px',boxShadow:'0 12px 40px rgba(26,26,23,.28)'}},
+      ce('div',{style:{fontFamily:'var(--font-display)',fontSize:19,color:'var(--text)',marginBottom:10}},v.st==='gone'?'This inspection no longer exists':'Not saved: changed on another device'),
+      v.st==='load'&&p('Checking what changed…'),
+      v.st==='err'&&p('No connection, so the latest version could not be read. Nothing was saved and your changes are still in the form.'),
+      v.st==='gone'&&p('It was deleted, or you no longer have access to it. Your changes are still in the form.'),
+      ok&&p([ce('b',{key:'i',style:{color:'var(--text)'}},props.id),' was saved again at ',ce('b',{key:'t',style:{color:'var(--text)'}},at),v.who?' by '+v.who:'',', after you opened it.']),
+      ok&&ce('div',{style:{background:'var(--bg2)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',marginBottom:14,fontSize:12.5,color:'var(--text)'}},
+        ce('div',{style:{fontSize:10,fontWeight:600,letterSpacing:'.06em',textTransform:'uppercase',color:'var(--text3)',marginBottom:4}},'What they changed'),
+        L.length?ce('ul',{style:{margin:0,paddingLeft:18,lineHeight:1.6,overflowWrap:'anywhere'}},L.slice(0,LM).map(function(t,i){return ce('li',{key:i},t);}),L.length>LM&&ce('li',{key:'m',style:{color:'var(--text3)'}},'and '+(L.length-LM)+' more'))
+          :v.list?'No difference found in the header, '+(props.isBag?'bags':'pallets, samples')+' or defects.':'The changes cannot be listed for this one. Load the latest version to see it.'),
+      ok&&p([ce('b',{key:'a',style:{color:'var(--text)'}},'Load latest'),' opens their version and drops what you changed here. ',ce('b',{key:'b',style:{color:'var(--text)'}},'Save mine'),' replaces their version with yours.'],{fontSize:12}),
+      ce('div',{style:{display:'flex',gap:8,justifyContent:'flex-end',flexWrap:'wrap'}},
+        ce('button',{type:'button',className:'btn btn-secondary btn-sm',disabled:!!busy,onClick:props.onClose},'Back to form'),
+        v.st==='err'&&ce('button',{type:'button',className:'btn btn-primary btn-sm',onClick:function(){setN(n+1);}},'Try again'),
+        ok&&ce('button',{type:'button',className:'btn btn-secondary btn-sm',disabled:!!busy,style:{color:'var(--red)',borderColor:'var(--red-border)'},onClick:function(){props.onKeep(v.cur);}},'Save mine'),
+        ok&&ce('button',{type:'button',className:'btn btn-primary btn-sm',disabled:!!busy,onClick:function(){setBusy('load');props.onLoad(v.cur);}},busy?'Loading…':'Load latest'))));
+}
+
 /* ─── BATCH LIST (FG QC) ─── */
+/* Draft banner: which inspection does the draft belong to? The real ID is only given on first save, so a new one
+   has no inspection_id — except grapes, whose new forms carry a temporary GR-XX-YYYYMMDD-NNN id. */
+function draftIsNew(dr){var id=String(dr.inspection_id||'');return !id||/^[A-Z]+-[^-]+-\d{8}-\d{3}$/.test(id);}
+/* Which season is each draft for? Edit = the inspection's own season; new = the season open when it was typed.
+   seasonId null = unknown (older new drafts, or the lookup failed) → shown in every season so it is never lost.
+   saved = the inspection exists (or could not be checked), so it must never be restored as a new one. */
+function draftsWithSeason(rows){
+  rows=rows||[];
+  var ids=rows.filter(function(d){return !draftIsNew(d);}).map(function(d){return d.inspection_id;});
+  function tag(map){return rows.map(function(d){
+    if(draftIsNew(d)) return Object.assign({},d,{seasonId:d.season||(d.snapshot||{}).seasonId||null,saved:false});
+    return Object.assign({},d,{seasonId:(map&&map[d.inspection_id])||null,saved:!map||!!map[d.inspection_id]});
+  });}
+  if(!ids.length) return Promise.resolve(tag({}));
+  return supabase.from('inspections').select('id,season_id').in('id',ids).then(function(r){
+    if(r.error) return tag(null);
+    var m={};(r.data||[]).forEach(function(x){m[x.id]=x.season_id;});return tag(m);
+  },function(){return tag(null);});
+}
+function draftInSeason(d,sid){return !d.seasonId||!sid||d.seasonId===sid;}
+function draftBannerHead(dr){
+  var id=String(dr.inspection_id||''),lot=String((dr.snapshot||{}).lot||'').trim();
+  var isNew=draftIsNew(dr);
+  return {title:isNew?'New inspection, not saved yet':'Unsaved changes to '+id,
+    lot:lot?'lot '+lot:(dr.product_id==='grapes'?'':'no lot number')};
+}
 function FGView(props){
   var packhouse=props.packhouse||{name:'',id:''};
   var cropId=props.cropId||'citrus';
@@ -4786,6 +5001,8 @@ function FGView(props){
     if(!packhouse||!packhouse.id||!cropId) return;
     var uid=props.currentUser&&(props.currentUser.id||props.currentUser.userId);
     if(!uid) return;
+    var live=true;
+    setDraftRecoveries(null); /* never show the previous crop's drafts while loading */
     supabase.from('save_drafts')
       .select('id,packhouse_id,product_id,inspection_id,snapshot,last_autosaved_at')
       .eq('user_id',uid)
@@ -4794,18 +5011,27 @@ function FGView(props){
       .is('save_confirmed_at',null)
       .order('last_autosaved_at',{ascending:false})
       .then(function(r){
+        if(!live) return;
         if(r.error){console.warn('[DalOS] Draft recovery query failed:',r.error.message);return;}
         if(r.data&&r.data.length>0){
           console.log('[DalOS] Found',r.data.length,'unconfirmed draft(s)');
-          setDraftRecoveries(r.data);
+          draftsWithSeason(r.data).then(function(L){if(live)setDraftRecoveries(L);});
         } else {
           setDraftRecoveries([]);
         }
       });
+    return function(){live=false;};
   },[packhouse&&packhouse.id,cropId]);
   var stateCQC=useState(null); var cqcBatch=stateCQC[0]; var setCqcBatch=stateCQC[1];
   var stateContEdit=useState(false); var showContEdit=stateContEdit[0]; var setShowContEdit=stateContEdit[1];
   var stateMissing=useState(false); var showMissing=stateMissing[0]; var setShowMissing=stateMissing[1];
+  /* potatoes: linked second inspections + recycled bags (pivots.js links); null for orchards */
+  var PL=PV&&PV.links||null; var sPLt=useState(0);
+  function plStatus(id,node,how){return PL&&PL.status?PL.status(id,node,how):node;}
+  React.useEffect(function(){return PL?PL.watch(function(){sPLt[1](function(n){return n+1;});}):undefined;},[cropId]);
+  React.useEffect(function(){if(PL)PL.load();},[cropId,props.batches]);
+  var sReins=useState(null); var reinspect=sReins[0]; var setReinspect=sReins[1];
+  var sMissLot=useState(false); var showMissLot=sMissLot[0]; var setShowMissLot=sMissLot[1]; /* potatoes: 'No LOT' list */
   var stateContainers=useState({}); var containerOverrides=stateContainers[0]; var setContainerOverrides=stateContainers[1];
   var sEscModal=useState(null); var escModal=sEscModal[0]; var setEscModal=sEscModal[1];
   var sEscNote=useState(''); var escNote=sEscNote[0]; var setEscNote=sEscNote[1];
@@ -4836,7 +5062,7 @@ function FGView(props){
       if(!map[key]){map[key]={lotKey:key,units:[]};order.push(key);}
       map[key].units.push(b);
     });
-    return order.map(function(k){return map[k];});
+    return order.map(function(k){if(PL)map[k].units=PL.order(map[k].units);return map[k];});
   }
   function buildContainerGroups(unitRows){
     /* Unassigned first, then sorted container numbers */
@@ -4893,6 +5119,13 @@ function FGView(props){
       if(visionCrumbGuard&&!visionCrumbGuard()){try{history.pushState(Object.assign({},history.state,{vform:1}),'');}catch(e){}return;}
       _formHist.current=false;setShowNew(false);setEditBatch(null);setRecoveryDraft(null);}
     window.addEventListener('popstate',onPop);return function(){window.removeEventListener('popstate',onPop);};},[_formOpen]);
+  React.useEffect(function(){if(!_formOpen)setReinspect(null);},[_formOpen]);
+  /* reopen the form on the version now in the database (save conflict, or the list was out of date when Edit was tapped) */
+  var sReop=useState(null);var reop=sReop[0];var setReop=sReop[1];
+  function reopenLatest(id,ver){setReop({id:id,ver:ver});if(props.onRefreshBatches)props.onRefreshBatches([id]);}
+  React.useEffect(function(){if(!reop)return;if(!_formOpen){setReop(null);return;}
+    var row=batches.find(function(b){return b.id===reop.id;});if(!row||!(Date.parse(row.savedAt||'')>=Date.parse(reop.ver)))return;
+    setReop(null);setRecoveryDraft(null);setShowNew(false);setEditBatch(row);setFormKey(function(k){return k+1;});},[reop,batches,_formOpen]);
   function closeForm(){var popIt=_formHist.current;_formHist.current=false;setShowNew(false);setEditBatch(null);setRecoveryDraft(null);
     if(navBack){try{if(history.state&&history.state.vform)history.replaceState(Object.assign({},history.state,{vform:0}),'');}catch(e){}navBack();}
     else if(popIt){try{if(history.state&&history.state.vform)history.back();}catch(e){}}}
@@ -4902,7 +5135,7 @@ function FGView(props){
 
   if(showNew||editBatch){
     if(cropId==='potatoes'&&!PV) return ce(PivotsMissing,{onClose:closeForm});
-    return ce(PV?PV.InspectionForm:InspectionForm,{batch:editBatch,packhouse:packhouse,cropId:cropId,config:config,batches:batches,currentUser:currentUser,onAddBatch:onAddBatch,onRefreshBatches:props.onRefreshBatches,recoveryDraft:recoveryDraft?recoveryDraft.snapshot:null,recoveryDraftId:recoveryDraft?recoveryDraft.id:null,onInvalidateSelB:function(ids){setSelBData(function(prev){var u=Object.assign({},prev);ids.forEach(function(id){delete u[id];});return u;});},onDiscardDraft:function(){setRecoveryDraft(null);setFormKey(function(k){return k+1;});},key:'insp-form-'+formKey,onClose:closeForm});
+    return ce(PV?PV.InspectionForm:InspectionForm,{batch:editBatch,packhouse:packhouse,cropId:cropId,config:config,batches:batches,currentUser:currentUser,onAddBatch:onAddBatch,onRefreshBatches:props.onRefreshBatches,onReopenLatest:reopenLatest,recoveryDraft:recoveryDraft?recoveryDraft.snapshot:null,recoveryDraftId:recoveryDraft?recoveryDraft.id:null,reinspect:editBatch||recoveryDraft?null:reinspect,onInvalidateSelB:function(ids){setSelBData(function(prev){var u=Object.assign({},prev);ids.forEach(function(id){delete u[id];});return u;});},onDiscardDraft:function(){setRecoveryDraft(null);setFormKey(function(k){return k+1;});},key:'insp-form-'+formKey,onClose:closeForm});
   }
   if(cqcBatch){
     var existingReport=CLIENT_QC_REPORTS[cqcBatch.id]||null;
@@ -4968,7 +5201,7 @@ function FGView(props){
       var palletNums=(b.pallets||[]).map(function(p){return (p.palletLabel||p.palletNo||'').toString().toLowerCase();}).join(' ');
       var palletConts=(b.pallets||[]).map(function(p){return (p.palletContainer||'').toLowerCase();}).join(' ');
       var client=(b.client||'').toLowerCase();
-      var variety=(b.variety||'').toLowerCase();
+      var variety=((PV?PV.listing.varietyText(b)+' '+PV.listing.farms(b).map(function(f){return f.name;}).join(' '):b.variety)||'').toLowerCase();
       var variety2=(b.variety2||'').toLowerCase();
       return cont.indexOf(q)>=0||b.id.toLowerCase().indexOf(q)>=0||palletNums.indexOf(q)>=0||palletConts.indexOf(q)>=0||client.indexOf(q)>=0||variety.indexOf(q)>=0||variety2.indexOf(q)>=0;
     });
@@ -4992,6 +5225,7 @@ function FGView(props){
       if(cli&&cli.toLowerCase().indexOf(q)>=0&&!seen['cl'+cli]){seen['cl'+cli]=1;out.push({label:cli,value:cli,type:'Client'});}
       if(var1&&var1.toLowerCase().indexOf(q)>=0&&!seen['v'+var1]){seen['v'+var1]=1;out.push({label:var1,value:var1,type:'Variety'});}
       if(var2&&var2.toLowerCase().indexOf(q)>=0&&!seen['v'+var2]){seen['v'+var2]=1;out.push({label:var2,value:var2,type:'Variety'});}
+      if(PV)PV.listing.varieties(b).forEach(function(v){if(v.toLowerCase().indexOf(q)>=0&&!seen['v'+v]){seen['v'+v]=1;out.push({label:v,value:v,type:'Variety'});}});
       /* Grapes pallet search suggestions */
       (b.pallets||[]).forEach(function(p){
         var pn=(p.palletLabel||p.palletNo||'').toString();
@@ -5005,11 +5239,14 @@ function FGView(props){
   var selB=sel?seasonBatches.find(function(b){return b.id===sel;}):null;
   /* "moved to" link: open the target in the side panel when it's in this list */
   function openMovedTarget(id){if(seasonBatches.some(function(b){return b.id===id;})) setSel(id); else window.alert(id+' is not in this list (different season, packhouse or filter).');}
-  var acceptedCount=seasonBatches.filter(function(b){return b.status==='Accepted'||b.status==='Special Accept';}).length; /* 'For export' tile: board Special Accept ships too */
-  var holdCount=seasonBatches.filter(function(b){return b.status==='Rejected';}).length;
-  var escCount=seasonBatches.filter(function(b){return b.status==='Escalated';}).length;
-  var avgTotal=seasonBatches.length?Math.round(seasonBatches.reduce(function(s,b){return s+b.totalDefect;},0)/seasonBatches.length*10)/10:0;
-  var missingContCount=seasonBatches.filter(function(b){return !getContainer(b);}).length;
+  /* goods inspected twice count once: the latest inspection (potatoes only) */
+  var liveBatches=PL?seasonBatches.filter(function(b){return !PL.replaced(b.id);}):seasonBatches;
+  var pvCtx=PV?{names:config.varietiesIdToName,batches:seasonBatches,sections:defSections,canCreate:!!perms.createFG&&isActiveSeason,open:setSel,contOver:function(id,v){setContainerOverrides(function(p){var n=Object.assign({},p);n[id]=v;return n;});},start:function(o){setReinspect(o);setShowNew(true);setSel(null);}}:null;
+  var acceptedCount=liveBatches.filter(function(b){return b.status==='Accepted'||b.status==='Special Accept';}).length; /* 'For export' tile: board Special Accept ships too */
+  var holdCount=liveBatches.filter(function(b){return b.status==='Rejected';}).length;
+  var escCount=liveBatches.filter(function(b){return b.status==='Escalated';}).length;
+  var avgTotal=liveBatches.length?Math.round(liveBatches.reduce(function(s,b){return s+b.totalDefect;},0)/liveBatches.length*10)/10:0;
+  var missingContCount=liveBatches.filter(function(b){return !getContainer(b);}).length;
 
   /* ── Computed values for new KPIs ── */
   var totalPallets=seasonBatches.reduce(function(s,b){return s+(b.palletCount||0);},0);
@@ -5037,11 +5274,12 @@ function FGView(props){
       ce('div',null,
         ce('div',{style:{fontSize:11,fontWeight:600,letterSpacing:'.06em',textTransform:'uppercase',color:'var(--text3)',marginBottom:8}},'Season overview'),
         ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}},
-        ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Inspected'),ce('div',{className:'kpi-value'},seasonBatches.length),ce('div',{className:'kpi-sub'},'Sessions '+viewSeason)),
+        ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Inspected'),ce('div',{className:'kpi-value'},liveBatches.length),ce('div',{className:'kpi-sub'},liveBatches.length<seasonBatches.length?'Lots \u00b7 '+(seasonBatches.length-liveBatches.length)+' repeat inspection'+(seasonBatches.length-liveBatches.length>1?'s':''):'Sessions '+viewSeason)),
         ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Avg defects'),ce('div',{className:'kpi-value',style:{color:avgTotal>8?'var(--red)':avgTotal>4?'var(--amber)':'var(--green)'}},avgTotal+'%'),ce('div',{className:'kpi-sub'},'All sessions')),
         PV?PV.listing.kpiTile(seasonBatches):ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Total pallets'),ce('div',{className:'kpi-value',style:{color:'#185FA5'}},totalPallets),ce('div',{className:'kpi-sub'},'This season')),
         ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Containers'),ce('div',{className:'kpi-value',style:{color:'#185FA5'}},uniqueContainers),ce('div',{className:'kpi-sub'},'Unique')),
         ce('div',{className:'kpi'},ce('div',{className:'kpi-label'},'Accepted'),ce('div',{className:'kpi-value',style:{color:'var(--green)'}},acceptedCount),ce('div',{className:'kpi-sub'},'For export')),
+        PV?PV.listing.missingTile({cont:missingContCount,lot:liveBatches.filter(function(b){return !b.lot;}).length,contOpen:showMissing,lotOpen:showMissLot,onCont:function(){setShowMissLot(false);setShowMissing(!showMissing);},onLot:function(){setShowMissing(false);setShowMissLot(!showMissLot);}}):
         ce('div',{className:'kpi',style:{cursor:missingContCount>0?'pointer':'default',border:showMissing?'1.5px solid var(--amber)':'',transition:'border .15s'},onClick:function(){if(missingContCount>0) setShowMissing(!showMissing);}},
           ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between'}},
             ce('div',{className:'kpi-label'},'No container'),
@@ -5086,12 +5324,12 @@ function FGView(props){
                 ce('div',{style:{display:'flex',alignItems:'center',gap:6,marginBottom:2}},
                   ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:11,fontWeight:600,color:'var(--text)',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},
                     b.container?b.container+' \u00b7 '+b.id:b.id),
-                  (function(){var _sb=ce('span',{style:{fontSize:10,fontWeight:600,color:statusColor,background:statusColor+'18',borderRadius:4,padding:'1px 5px',flexShrink:0}},b.status||'Draft');return vrOn()?window.VisionReject.StatusLabel({batch:b,compact:true,fallback:_sb}):_sb;})(),
+                  (function(){var _sb=ce('span',{style:{fontSize:10,fontWeight:600,color:statusColor,background:statusColor+'18',borderRadius:4,padding:'1px 5px',flexShrink:0}},b.status||'Draft');return plStatus(b.id,vrOn()?window.VisionReject.StatusLabel({batch:b,compact:true,fallback:_sb}):_sb,'row');})(),
                   ce('span',{style:{fontSize:9,color:'var(--text3)',fontFamily:'var(--font-mono)',flexShrink:0}},dateStr)
                 ),
                 /* Row 2: Variety · Client */
                 ce('div',{style:{fontSize:10,color:'var(--text3)',marginBottom:(palletStr||allTags.length)?3:0,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}},
-                  [b.variety,b.client].filter(Boolean).join(' \u00b7 ')
+                  [PV?PV.listing.varietyText(b):b.variety,b.client].filter(Boolean).join(' \u00b7 ')
                 ),
                 /* Row 3: Pallets pill + up to 2 trace tags + +N overflow indicator */
                 (palletStr||allTags.length>0)&&ce('div',{style:{display:'flex',alignItems:'center',gap:4,overflow:'hidden'}},
@@ -5119,6 +5357,7 @@ function FGView(props){
       })()
     ),
 
+    PV&&showMissLot&&PV.listing.missingLotPanel({all:seasonBatches,batches:liveBatches.filter(function(b){return !b.lot;}),contOf:getContainer,onSaved:props.onRefreshBatches,onClose:function(){setShowMissLot(false);}}),
     /* MISSING CONTAINER PANEL — slides in below KPI strip */
     showMissing&&missingContCount>0&&ce('div',{style:{background:'var(--amber-bg)',border:'1px solid var(--amber-border)',borderRadius:'var(--r2)',padding:'16px 18px',marginBottom:18}},
       ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:14}},
@@ -5129,7 +5368,7 @@ function FGView(props){
         ce('button',{className:'btn btn-sm',style:{background:'var(--amber-bg)',border:'1px solid var(--amber-border)',color:'var(--amber)'},onClick:function(){setShowMissing(false);}},'\u2715 Close')
       ),
       ce('div',{style:{display:'flex',flexDirection:'column',gap:8}},
-        seasonBatches.filter(function(b){return !getContainer(b);}).map(function(b){
+        liveBatches.filter(function(b){return !getContainer(b);}).map(function(b){
           return ce(MissingContainerRow,{key:b.id,batch:b,savedVal:containerOverrides[b.id]||'',onSave:saveContainer});
         })
       )
@@ -5205,10 +5444,12 @@ function FGView(props){
       )
     ),
     /* ── Draft recovery banner ─────────────────────────────────────────────── */
-    draftRecoveries&&draftRecoveries.length>0&&ce('div',{style:{margin:'0 0 12px 0'}},
-      draftRecoveries.map(function(dr){
+    draftRecoveries&&draftRecoveries.some(function(d){return draftInSeason(d,config.activeSeasonId);})&&ce('div',{style:{margin:'0 0 12px 0'}},
+      draftRecoveries.filter(function(d){return draftInSeason(d,config.activeSeasonId);}).map(function(dr){
         var snap=dr.snapshot||{};
-        var savedTime=new Date(dr.last_autosaved_at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+        var savedAt=new Date(dr.last_autosaved_at);
+        var savedTime=(savedAt.toDateString()===new Date().toDateString()?'':savedAt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})+', ')+savedAt.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+        var draftHead=draftBannerHead(dr);
         var snapPallets=snap.pallets||[];
         var palletCount=snapPallets.length;
         /* Build pallet label list — show up to 3, then "+N more" */
@@ -5229,9 +5470,10 @@ function FGView(props){
         }},
           ce('span',{style:{fontSize:16}},'\uD83D\uDCBE'),
           ce('div',{style:{flex:1,lineHeight:1.5}},
-            ce('strong',null,'Unsaved draft found'),
+            ce('strong',null,draftHead.title),
             ce('span',{style:{color:'#8D6E00'}},
-              (variety?' — '+variety:''),
+              (draftHead.lot?' · '+draftHead.lot:''),
+              (variety?' · '+variety:''),
               ' · ',palletTagStr,
               ' · last saved ',savedTime
             )
@@ -5243,11 +5485,17 @@ function FGView(props){
               if(dr.inspection_id){
                 var existingBatch=batches.find(function(b){return b.id===dr.inspection_id;});
                 if(existingBatch){
+                  if(existingBatch.savedAt&&new Date(existingBatch.savedAt)>new Date(dr.last_autosaved_at)
+                    &&!window.confirm(dr.inspection_id+' was changed after this draft was written.\n\nRestoring shows the older draft values; saving would put them over the newer ones.\n\nRestore anyway?')) return;
                   setRecoveryDraft(dr);
                   setEditBatch(existingBatch);
                   setSel(null);
+                } else if(dr.saved){
+                  /* it IS a saved inspection, just not in the loaded list — opening it as new would save a duplicate */
+                  window.alert(dr.inspection_id+' is not in the list yet. Refresh the page and try again.\nYour draft is kept.');
+                  return;
                 } else {
-                  /* Batch not in local state (may not be in this season view) — open as new */
+                  /* temporary grapes id, or the inspection no longer exists — open as new */
                   setRecoveryDraft(dr);
                   setShowNew(true);
                 }
@@ -5296,7 +5544,7 @@ function FGView(props){
                 var isCollapsed=!!collapsedLots[groupKey];
                 var escUnits=units.filter(function(u){return u.status==='Escalated';});
                 var rejUnits=units.filter(function(u){return u.status==='Rejected'||u.status==='Special Reject';});
-                var accUnits=units.filter(function(u){return u.status==='Accepted'||u.status==='Special Accept';});
+                var accUnits=units.filter(function(u){return (u.status==='Accepted'||u.status==='Special Accept')&&!(PL&&PL.replaced(u.id));});
                 /* Header label */
                 var isGrapesUnassigned=isGrapesGroup&&!grp.contKey;
                 var hdrBg=isGrapesGroup?(isGrapesUnassigned?'#78450a':'#1e2d25'):'var(--accent)';
@@ -5354,20 +5602,20 @@ function FGView(props){
                         )
                       ),
                       ce('td',null,
-                        ce('div',{style:{fontWeight:500,color:'var(--text)',fontSize:12}},b.variety),
-                        b.variety2&&b.varietyType==='mixed'&&ce('div',{style:{fontSize:10,color:'var(--accent)',fontWeight:500}},'+ ',b.variety2),
+                        PV?PV.listing.varietyCell(b):ce('div',{style:{fontWeight:500,color:'var(--text)',fontSize:12}},b.variety),
+                        !PV&&b.variety2&&b.varietyType==='mixed'&&ce('div',{style:{fontSize:10,color:'var(--accent)',fontWeight:500}},'+ ',b.variety2),
                         ce('div',{style:{fontSize:11,color:'var(--text3)'}},b.cls)
                       ),
-                      ce('td',{style:{fontSize:12,color:'var(--text2)'}},b.farm||ce('span',{style:{color:'var(--text3)',fontStyle:'italic'}},'\u2014')),
+                      ce('td',{style:{fontSize:12,color:'var(--text2)'}},PV?PV.listing.farmCell(b):b.farm||ce('span',{style:{color:'var(--text3)',fontStyle:'italic'}},'\u2014')),
                       ce('td',null,
                         ce('div',{style:{fontSize:12,color:'var(--text2)'}},b.client),
                         ce('div',{style:{fontSize:11,color:'var(--text3)'}},b.country)
                       ),
-                      ce('td',{style:{fontSize:12,color:'var(--text2)'}},b.date),
+                      ce('td',{style:{fontSize:12,color:'var(--text2)',whiteSpace:PV?'nowrap':undefined}},b.date),
                       ce('td',{style:{fontFamily:'var(--font-mono)',fontSize:12}},PV?PV.listing.brixCell(b):(b.brix?(parseFloat(b.brix).toFixed(1)+'\u00b0Bx'):'—')),
                       ce('td',null,ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:13,fontWeight:600,color:b.totalDefect>10?'var(--red)':b.totalDefect>5?'var(--amber)':'var(--green)'}},b.totalDefect.toFixed(1)+'%')),
-                      ce('td',null,decisionBadge(b.decision)),
-                      ce('td',null,vrOn()?window.VisionReject.StatusLabel({batch:b,fallback:ce(StatusBadge,{s:b.status})}):ce(StatusBadge,{s:b.status})),
+                      ce('td',null,plStatus(b.id,decisionBadge(b.decision),'mute')),
+                      ce('td',null,plStatus(b.id,vrOn()?window.VisionReject.StatusLabel({batch:b,fallback:ce(StatusBadge,{s:b.status})}):ce(StatusBadge,{s:b.status}))),
                       ce('td',null,ce('div',{style:{display:'flex',gap:4}},
                         ce('button',{className:'btn btn-secondary btn-sm',onClick:function(bid){return function(e){e.stopPropagation();setEditBatch(batches.find(function(x){return x.id===bid;}));setSel(null);};}(b.id)},'Edit'),
                         !vrOn()&&perms.escalate&&(b.decision==='R'||b.status==='Rejected')&&b.status!=='Escalated'&&b.status!=='Special Accept'&&b.status!=='Special Reject'&&
@@ -5438,15 +5686,16 @@ function FGView(props){
         }),
         ce('div',{className:'dp-hdr'},
           ce('div',null,
-            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id),
-            ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:'')+(cropId!=='grapes'?' · LOT '+selB.lot:''))
+            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,PL&&PL.titleTag&&PL.titleTag(selB.id)),
+            ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},(PV?PV.listing.varietyText(selB):selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:''))+(cropId!=='grapes'?(selB.lot?' · LOT '+selB.lot:' · No LOT'):''))
           ),
           ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕')
         ),
         ce('div',{className:'dp-body',key:selB.id},
           vrOn()&&window.VisionReject.DetailBanner({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}),
+          PV&&PV.listing.lotCard(selB,props.onRefreshBatches,pvCtx),
           /* Container number */
-          ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
+          !PV&&ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
             ce('div',null,
               ce('div',{style:{fontSize:10,fontWeight:600,color:getContainer(selB)?'var(--text3)':'var(--amber)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}},'Container No'),
               getContainer(selB)
@@ -5642,14 +5891,15 @@ function FGView(props){
         }),
         ce('div',{className:'dp-hdr'},
           ce('div',null,
-            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id),
-            ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:'')+(cropId!=='grapes'?' \u00b7 LOT '+selB.lot:''))
+            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,PL&&PL.titleTag&&PL.titleTag(selB.id)),
+            ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},(PV?PV.listing.varietyText(selB):selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:''))+(cropId!=='grapes'?(selB.lot?' \u00b7 LOT '+selB.lot:' \u00b7 No LOT'):''))
           ),
           ce('span',{style:{display:'inline-flex',gap:6,alignItems:'center'}},visionDetailNav(),ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕'))
         ),
         ce('div',{className:'dp-body',key:selB.id},
           vrOn()&&window.VisionReject.DetailBanner({batch:selB,currentUser:currentUser,onOpen:props.onOpenReview}),
-          ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
+          PV&&PV.listing.lotCard(selB,props.onRefreshBatches,pvCtx),
+          !PV&&ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 12px',marginBottom:10,borderRadius:8,border:'1.5px solid '+(getContainer(selB)?'var(--border)':'var(--amber-border)'),background:getContainer(selB)?'var(--bg2)':'var(--amber-bg)'}},
             ce('div',null,
               ce('div',{style:{fontSize:10,fontWeight:600,color:getContainer(selB)?'var(--text3)':'var(--amber)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:3}},'Container No'),
               getContainer(selB)
@@ -7393,14 +7643,15 @@ function HomeView(props){
   var activeToday=seasonBatches.filter(function(b){return sameDay(b.savedAt)||sameDay(b.date);});
   var palletsToday=activeToday.reduce(function(s,b){return s+(b.palletCount||0);},0);
   var palletsSTD=seasonBatches.reduce(function(s,b){return s+(b.palletCount||0);},0);
-  /* 'unsaved drafts' = this user's autosaved forms not yet saved (save_drafts, same rows as the listing's 'Unsaved draft found' banner);
+  /* 'unsaved drafts' = this user's autosaved forms not yet saved (save_drafts, same rows as the listing's draft banner);
      inspections never carry status 'Draft', so the old count was always 0 */
   var sDraftN=useState(null); var draftN=sDraftN[0]; var setDraftN=sDraftN[1];
   var _uid=currentUser&&(currentUser.id||currentUser.userId);
   React.useEffect(function(){if(!_uid)return;var live=true;
-    supabase.from('save_drafts').select('id',{count:'exact',head:true}).eq('user_id',_uid).is('save_confirmed_at',null)
-      .then(function(r){if(live)setDraftN(r.error?null:(r.count||0));},function(){if(live)setDraftN(null);});
-    return function(){live=false;};},[_uid]);
+    supabase.from('save_drafts').select('id,inspection_id,season:snapshot->>seasonId').eq('user_id',_uid).is('save_confirmed_at',null)
+      .then(function(r){if(r.error)throw r.error;return draftsWithSeason(r.data);})
+      .then(function(L){if(live)setDraftN(L.filter(function(d){return draftInSeason(d,config.activeSeasonId);}).length);},function(){if(live)setDraftN(null);});
+    return function(){live=false;};},[_uid,config.activeSeasonId]);
   var escalated=seasonBatches.filter(function(b){return b.status==='Escalated';});
 
   /* distinct crops in season */
@@ -8626,6 +8877,7 @@ function AdminCenter(props){
   var sRegionManagers=useState({}); var regionManagers=sRegionManagers[0]; var setRegionManagers=sRegionManagers[1];
 
   /* config editing state */
+  var sSpProd=useState('grapes'); var spProd=sSpProd[0]; var setSpProd=sSpProd[1];
   var sCfgTab=useState('packhouses'); var cfgTab=sCfgTab[0]; var setCfgTab=sCfgTab[1];
   var sNewVal=useState(''); var newVal=sNewVal[0]; var setNewVal=sNewVal[1];
   var sSubClientClient=useState(''); var subClientClient=sSubClientClient[0]; var setSubClientClient=sSubClientClient[1];
@@ -9980,11 +10232,15 @@ function AdminCenter(props){
         )
       ),
       cfgTab==='specifics'&&ce('div',{className:'card'},
-        ce('div',{style:{marginBottom:16}},
-          ce('h3',{style:{fontSize:14,fontWeight:600,marginBottom:4}},'Product Specifics'),
-          ce('p',{style:{fontSize:12,color:'var(--text3)'}},'Configure dropdown options for grapes inspection fields.')
+        ce('div',{className:'pl-top',style:{marginBottom:16}},
+          ce('div',null,
+            ce('h3',{style:{fontSize:14,fontWeight:600,marginBottom:4}},'Product Specifics'),
+            ce('p',{style:{fontSize:12,color:'var(--text3)'}},'The choices inspectors see in the dropdowns of the inspection form.')
+          ),
+          window.Pivots&&window.Pivots.SpecificsAdmin&&ce('div',{className:'pl-seg',role:'group','aria-label':'Product'},
+            [['grapes','Grapes'],['potatoes','Potatoes']].map(function(o){return ce('button',{key:o[0],type:'button','aria-pressed':spProd===o[0],className:spProd===o[0]?'on':'',onClick:function(){setSpProd(o[0]);}},o[1]);}))
         ),
-        (function(){
+        spProd==='potatoes'?ce(window.Pivots.SpecificsAdmin,{warn:typeof VISION_IS_DEV!=='undefined'&&VISION_IS_DEV,onSaved:function(sp){setConfig(function(prev){return Object.assign({},prev,{products:(prev.products||[]).map(function(p){return p.id==='potatoes'?Object.assign({},p,{specifics:sp}):p;})});});}}):(function(){
           var gProd=(config.products||[]).find(function(p){return p.id==='grapes';});
           var specs=gProd?gProd.specifics||{}:{};
           var categories=[
@@ -17848,7 +18104,7 @@ function App(){
     header.additional_farms=(newBatch.additionalFarms||[]).map(function(af){return {farm_id:af.farmId||null,plot:af.plot||null};});
     if(newBatch.formOpenedAt instanceof Date){
       header.draft_started_at=newBatch.formOpenedAt.toISOString();
-      header.completion_minutes=Math.max(0,Math.round((Date.now()-newBatch.formOpenedAt.getTime())/60000));
+      header.completion_minutes=Math.max(0,Math.round((Date.now()-(newBatch.timerStart||newBatch.formOpenedAt).getTime())/60000));
     }
     /* Pallets → samples → defect readings (defects passed by KEY, resolved server-side) */
     var pallets=(newBatch.pallets||[]).map(function(p){
@@ -17937,6 +18193,20 @@ function App(){
     /* New pallets are blanked inside the builder per pallet identity (opts.systemNumbered). */
     return buildMangoSavePayload(newBatch, userId, seasonId, isEditFlag, editId, {systemNumbered:true});
   }
+  /* Grapes payload = the shared builder with typed pallet numbers; numbers are read the way the old grapes save read them. */
+  function buildGrapesSavePayload(newBatch, userId, seasonId, isEditFlag, editId){
+    var p=buildMangoSavePayload(newBatch, userId, seasonId, isEditFlag, editId),I=function(v){return parseInt(v)||null;},F=function(v){return parseFloat(v)||null;};
+    p.pallets.forEach(function(x){x.samples.forEach(function(s){s.size=I(s.size);s.sample_size=I(s.sample_size);s.carton_weight=F(s.carton_weight);s.brix=F(s.brix);s.brix_v2=F(s.brix_v2);});});
+    return p;
+  }
+  function grapesErrMsg(m,isEdit){
+    var x=/PALLET_NUMBER_REPEATED:(.*)/.exec(m);
+    if(x) return 'RETRY:Not saved: pallet number '+x[1]+' is used twice in this inspection. Change one of them and tap Save again.';
+    if(m.indexOf('PALLET_NUMBER_MISSING')>=0) return 'RETRY:Not saved: every pallet needs a number. Add it and tap Save again.';
+    x=/PALLET_MOVED:(.*):(.*)/.exec(m);
+    if(x) return 'RETRY:Not saved: pallet '+x[1]+' was moved to '+x[2]+' on another device. Close this form and open the inspection again.';
+    return mangoServerErrMsg(m,isEdit);
+  }
   /* Build an accurate save-failure message. A response-level error (res.error) means the
      SERVER answered with a rejection — this is NOT a connectivity problem, so we must not
      tell the inspector to check their wifi (they'd retry forever, as happens with a
@@ -17945,6 +18215,7 @@ function App(){
   function mangoServerErrMsg(rawMsg, isEditMode){
     var m=(rawMsg||'').toLowerCase();
     var noun=isEditMode?'your changes are':'your data is';
+    if(isNetErr(m)) return 'RETRY:No answer from the server. '+(isEditMode?'Your changes are':'Your data is')+' still here. Check your connection and tap Save again.';
     if(m.indexOf('duplicate key')>=0||m.indexOf('already exists')>=0){
       return 'RETRY:Save was blocked by a record conflict on the server \u2014 '+noun+' still here. Please contact support before retrying.';
     }
@@ -17955,6 +18226,19 @@ function App(){
        Replayed dispatches (observed as duplicate identical inserts seconds
        apart) are ignored — the original dispatch's callback owns the UX. */
     if(newBatch&&newBatch._dispatched){console.warn('[DalOS] Duplicate addBatch dispatch ignored:',newBatch.id);return;}
+    /* NEW save, second try (all products): if the first one did reach the server, update that inspection, never create another */
+    var _sentKey=newBatch&&newBatch.formOpenedAt instanceof Date&&!batches.some(function(b){return b.id===newBatch.id;})?newBatch.formOpenedAt.toISOString():null;
+    if(_sentKey&&SENT_SAVES[_sentKey]&&!newBatch._looked){
+      if(newBatch._looking) return; newBatch._looking=true;
+      findEarlierSave(newBatch).then(function(f){
+        if(f.stop){if(onDone)onDone('RETRY:'+f.stop);return;}
+        if(f.conflict){if(onDone)onDone('CONFLICT',f.conflict);return;}
+        newBatch._looked=true;
+        if(f.row){newBatch._found=f.row;newBatch.id=f.row.id;newBatch.loadedVersion=f.row.updated_at;}
+        addBatch(newBatch,onDone);
+      });
+      return;
+    }
     /* Re-send throttle: block any dispatch for the same inspection id that arrives
        within 3s of the previous one. A human tapping Save again is always slower
        than this; a runaway automatic re-send is much faster, so this stops the loop
@@ -17967,15 +18251,20 @@ function App(){
          runaway regardless of what is driving it. */
       if(dalosBreakerOpen(newBatch.id)){
         console.error('[DalOS] Dispatch blocked — conflict circuit-breaker open for',newBatch.id);
-        if(onDone){onDone('RETRY:This session keeps clashing with another device. Reload the page, then try again.');onDone=null;}
+        if(onDone){onDone('RETRY:Not saved: this inspection keeps changing on another device. Choose which version to keep.');onDone=null;}
         return;
       }
       var _prev=DALOS_LAST_DISPATCH[newBatch.id]||0;
       if(_now-_prev<3000){console.warn('[DalOS] Rapid re-dispatch throttled for',newBatch.id,'(',(_now-_prev),'ms since last)');return;}
       DALOS_LAST_DISPATCH[newBatch.id]=_now;
     }
+    if(_sentKey||newBatch._found){
+      var _key2=newBatch.formOpenedAt.toISOString(),_od=onDone,_settle;
+      SENT_SAVES[_key2]=new Promise(function(r){_settle=r;});
+      onDone=function(err,id){_settle();if(!err)delete SENT_SAVES[_key2];if(_od)_od(err,id);};
+    }
     if(newBatch) newBatch._dispatched=true;
-    var isEditMode=batches.some(function(b){return b.id===newBatch.id;});
+    var isEditMode=!!newBatch._found||batches.some(function(b){return b.id===newBatch.id;});
     supabase.auth.getUser().then(function(userRes){
       var userId=userRes.data&&userRes.data.user?userRes.data.user.id:null;
       /* Save into the season the user currently has OPEN (activeSeasonId = the
@@ -18034,7 +18323,7 @@ function App(){
       if(isEditMode && (newBatch.crop||'').toLowerCase()==='mango'){
         try{
           var mep=buildMangoSavePayload(newBatch, userId, seasonId, true, newBatch.id);
-          return supabase.rpc('edit_mango_inspection_full',{payload:mep}).then(function(res){
+          return sendEdit('edit_mango_inspection_full',mep,newBatch.formOpenedAt).then(function(res){
             if(res.error){
               var msg=res.error.message||'';
               if(msg.indexOf('CONFLICT')>=0){
@@ -18097,8 +18386,8 @@ function App(){
          all-or-nothing; stale lock surfaces as CONFLICT. */
       if(isEditMode && (newBatch.crop||'').toLowerCase()==='citrus'){
         try{
-          var cep=buildCitrusSavePayload(newBatch, userId, seasonId, true, newBatch.id);
-          return supabase.rpc('edit_citrus_inspection_full',{payload:cep}).then(function(res){
+          var cep=alignPallets(buildCitrusSavePayload(newBatch, userId, seasonId, true, newBatch.id),newBatch._found);
+          return sendEdit('edit_citrus_inspection_full',cep,newBatch.formOpenedAt).then(function(res){
             if(res.error){
               var msg=res.error.message||'';
               if(msg.indexOf('CONFLICT')>=0){
@@ -18161,8 +18450,8 @@ function App(){
          all-or-nothing; stale lock surfaces as CONFLICT. */
       if(isEditMode && (newBatch.crop||'').toLowerCase()==='pomegranate'){
         try{
-          var pep=buildPomegranateSavePayload(newBatch, userId, seasonId, true, newBatch.id);
-          return supabase.rpc('edit_pomegranate_inspection_full',{payload:pep}).then(function(res){
+          var pep=alignPallets(buildPomegranateSavePayload(newBatch, userId, seasonId, true, newBatch.id),newBatch._found);
+          return sendEdit('edit_pomegranate_inspection_full',pep,newBatch.formOpenedAt).then(function(res){
             if(res.error){
               var msg=res.error.message||'';
               if(msg.indexOf('CONFLICT')>=0){
@@ -18191,8 +18480,40 @@ function App(){
           /* fall through to legacy edit path */
         }
       }
+      /* ── GRAPES (new + edit): one transactional call. If the payload cannot be built the form is kept; never falls back to the step-by-step save. */
+      if(GRAPES_ONE_STEP&&(newBatch.crop||'').toLowerCase()==='grapes'){
+        var gFail=function(e){
+          console.error('[DalOS] Grapes save threw:',e&&e.message);
+          if(onDone){onDone('RETRY:Save didn\u2019t go through \u2014 '+(isEditMode?'your changes are':'your data is')+' still here. Check your connection and tap Save again.');onDone=null;}
+          return {__handled:true};
+        };
+        try{
+          var gp=buildGrapesSavePayload(newBatch,userId,seasonId,isEditMode,newBatch.id);
+          if(isEditMode) gp=dropExtraPallets(gp,newBatch._found);
+          return (isEditMode?sendEdit('edit_grapes_inspection_full',gp,newBatch.formOpenedAt):supabase.rpc('save_grapes_inspection_full',{payload:gp})).then(function(res){
+            if(res.error){
+              var msg=res.error.message||'';
+              console.error('[DalOS] Grapes save failed:',msg);
+              if(isEditMode&&msg.indexOf('CONFLICT')>=0){dalosNoteConflict(newBatch.id);if(onDone){onDone('CONFLICT',newBatch.id);onDone=null;}return {__handled:true};}
+              if(onDone){onDone(grapesErrMsg(msg,isEditMode));onDone=null;}
+              return {__handled:true};
+            }
+            var gid=(res.data&&res.data.id)||newBatch.id;
+            console.log('[DalOS] Grapes save OK:',gid,res.data);
+            if(isEditMode) dalosClearConflicts(gid);
+            if(onDone){onDone(null,gid);onDone=null;}
+            try{ setTimeout(function(){refreshBatchesById([gid]);},1200); }catch(e){}
+            return {__handled:true};
+          }).catch(gFail);
+        }catch(e){return gFail(e);}
+      }
       if(isEditMode){
-        return Promise.resolve({realId:newBatch.id,userId:userId,seasonId:seasonId});
+        var _ectx={realId:newBatch.id,userId:userId,seasonId:seasonId};
+        if(!OWN_EDITS[newBatch.id]) return Promise.resolve(_ectx);
+        return supabase.from('inspections').select('updated_at,last_edited_at').eq('id',newBatch.id).limit(1).then(function(r){
+          var x=r.data&&r.data[0]; if(x&&isOwnEdit(newBatch.id,x.last_edited_at)) newBatch.loadedVersion=x.updated_at;
+          return _ectx;
+        });
       }
       /* Generate sequential ID server-side */
       return supabase.rpc('generate_inspection_id',{
@@ -18208,6 +18529,31 @@ function App(){
     }).then(function(ctx){
       if(ctx&&ctx.__handled) return; /* atomic mango save already completed */
       var realId=ctx.realId;
+      /* Label checklist + clearance: written last, and only when the header was accepted. They used to be written even when the
+         save was refused as a CONFLICT, and a failure still showed "Saved". */
+      function saveChecks(){
+        var _ticks=newBatch.stickerChecks?Object.keys(newBatch.stickerChecks).map(function(k){return {inspection_id:realId,field_key:k,confirmed:!!newBatch.stickerChecks[k]};}):[];
+        /* on-screen labels, answered items only, no 'Compliant' default (same as the atomic payload) */
+        var _clr=CLEARANCE_ITEMS.map(function(label,idx){
+          var st=(newBatch.clearance||{})['c'+idx];
+          return (st==='Compliant'||st==='Non-Compliant')?{inspection_id:realId,item_index:idx,item_label:label,status:st}:null;
+        }).filter(Boolean);
+        function put(t,rows,name){
+          if(!rows.length) return null;
+          return supabase.from(t).delete().eq('inspection_id',realId).then(function(d){
+            if(d.error) return name;
+            return supabase.from(t).insert(rows).then(function(r){return r.error?name:null;});
+          }).then(null,function(){return name;});
+        }
+        return Promise.all([put('inspection_sticker_checks',_ticks,'the label checklist'),put('inspection_clearance',_clr,'the line clearance')]).then(function(r){
+          var bad=r.filter(Boolean); return bad.length?'Some changes did not save: '+bad.join(' and ')+'. Please check your connection and save again.':null;
+        });
+      }
+      var _done0=onDone;
+      onDone=function(err,id){
+        if(err){if(_done0)_done0(err,id);return;}
+        saveChecks().then(function(m){if(!m)delete OWN_EDITS[realId];if(_done0)_done0(m,id);});
+      };
       /* Parallel array to sampleRows — maps sampleRows[i] defects so we can correctly
          assign defect readings to savedSamples[i] after insert.
          Fixes the multi-pallet bug where matching by sample_number alone caused Pallet 2's
@@ -18291,7 +18637,7 @@ function App(){
       /* New inspection: record when the form was opened, and how long it took */
       if(newBatch.formOpenedAt instanceof Date){
         inspectionRow.draft_started_at=newBatch.formOpenedAt.toISOString();
-        var elapsedMs=Date.now()-newBatch.formOpenedAt.getTime();
+        var elapsedMs=Date.now()-(newBatch.timerStart||newBatch.formOpenedAt).getTime();
         inspectionRow.completion_minutes=Math.max(0,Math.round(elapsedMs/60000));
       }
     } else {
@@ -18320,6 +18666,7 @@ function App(){
         if(newBatch.loadedVersion) q=q.eq('updated_at',newBatch.loadedVersion);
         return q.select();
       })();
+    if(isEditMode) OWN_EDITS[realId]=inspectionRow.last_edited_at;
     dbOp
     .then(function(res){
       if(!res){
@@ -18338,7 +18685,8 @@ function App(){
           return;
         }
         console.error('[DalOS] Insert error:',res.error.message,'code:',res.error.code,'details:',res.error.details);
-        if(onDone){ onDone(res.error.message||'Database insert error'); onDone=null; }
+        if(!isEditMode) setBatches(function(prev){return prev.filter(function(b){return b.id!==realId;});}); /* it is not known to be saved */
+        if(onDone){ onDone(isNetErr(res.error.message)?'RETRY:No answer from the server. Your data is still here. Check your connection and tap Save again.':(res.error.message||'Database insert error')); onDone=null; }
         return;
       }
       /* Optimistic lock: if edit returned 0 rows, another device saved first */
@@ -18368,7 +18716,7 @@ function App(){
             palletUpdate.carton_company=p.palletCartonCompany||null;
             console.log('[DalOS] updating pallet',palletId,'with',JSON.stringify(palletUpdate));
             return supabase.from('pallets').update(palletUpdate).eq('id',palletId).then(function(r){
-              if(r.error) console.error('[DalOS] pallet update error:',r.error.message,r.error);
+              if(r.error){console.error('[DalOS] pallet update error:',r.error.message,r.error);if(!childWriteError)childWriteError='A pallet failed to save: '+r.error.message;}
               else console.log('[DalOS] pallet label/container updated OK — new pallet_number:',palletUpdate.pallet_number);
             });
           });
@@ -18406,6 +18754,7 @@ function App(){
         /* STRICT: capture first child-write error so the save reports failure
            instead of a false 'Saved'. */
         var childWriteError=null;
+        var reusedRowIds={}; /* DB rows a new sample took over in this save — never delete these */
         var existingRowUpdatePromises=[];
         var existingDefectsPromise=Promise.resolve();
         if(existingRows.length>0){
@@ -18438,7 +18787,7 @@ function App(){
              Wrapped in a tracked promise (resolves when ALL rows processed) so
              onDone waits for defect writes before showing 'Saved'. */
           existingDefectsPromise=supabase.from('defects').select('id,key').then(function(defRes){
-            if(defRes.error||!defRes.data) return;
+            if(defRes.error||!defRes.data){if(!childWriteError)childWriteError='The defect list could not be read, so defect values were not saved.';return;}
             var defMap={};
             defRes.data.forEach(function(d){defMap[d.key]=d.id;});
             /* Process rows one at a time to avoid race conditions; resolve when done */
@@ -18519,7 +18868,7 @@ function App(){
           newRowsChainPromise=insertNewPalletsPromise.then(function(insertedPallets){
           /* Get all pallet IDs from DB (existing + newly inserted) */
           return supabase.from('pallets').select('id,pallet_number').eq('inspection_id',realId).then(function(pr){
-            if(pr.error||!pr.data) return;
+            if(pr.error||!pr.data){if(!childWriteError)childWriteError='The pallets could not be read, so new samples were not saved.';return;}
             /* DUPLICATE-SAMPLE FIX — reconcile against the DB instead of trusting client ids.
                The client never receives the ids of rows it inserted during an edit, so on
                every later save those rows still look "new" and were re-inserted verbatim,
@@ -18607,6 +18956,7 @@ function App(){
               var _dbIdInSlot=existingByKey[_slotKey];
               if(_dbIdInSlot&&!clientExistingIds[_dbIdInSlot]){
                 reconcileUpdates.push({id:_dbIdInSlot,payload:_payload,defects:item.row.defects||{}});
+                reusedRowIds[_dbIdInSlot]=true;
                 return;
               }
               if(_dbIdInSlot){
@@ -18626,6 +18976,7 @@ function App(){
             });
             /* Apply reconciled updates (row + refreshed defect readings) before inserting */
             var _reconcilePromise=reconcileUpdates.length===0?Promise.resolve():supabase.from('defects').select('id,key').then(function(dRes){
+              if(dRes.error||!dRes.data){if(!childWriteError)childWriteError='The defect list could not be read, so some samples were not saved.';return;}
               var dMap={};(dRes.data||[]).forEach(function(d){dMap[d.key]=d.id;});
               return new Promise(function(resolveAll){
                 function stepU(i){
@@ -18654,7 +19005,7 @@ function App(){
               if(r.error){console.error('[DalOS] new sample rows insert error:',r.error.message);if(!childWriteError)childWriteError='New sample rows failed to save: '+r.error.message;return;}
               console.log('[DalOS] New sample rows inserted:',inserts.length);
               return supabase.from('defects').select('id,key').then(function(defRes){
-                if(defRes.error||!defRes.data) return;
+                if(defRes.error||!defRes.data){if(!childWriteError)childWriteError='The defect list could not be read, so defect values were not saved.';return;}
                 var defMap={};
                 defRes.data.forEach(function(d){defMap[d.key]=d.id;});
                 var readings=[];
@@ -18682,6 +19033,30 @@ function App(){
            before closing the form — previously only palletUpdatePromises was tracked,
            so the form closed while new sample rows were still inserting in the background */
         Promise.all((palletUpdatePromises||[]).concat(existingRowUpdatePromises||[]).concat([existingDefectsPromise,newRowsChainPromise])).then(function(){
+          /* grapes, second try of a new save: drop pallets/samples the first try wrote that are no longer in the form.
+             Runs only after everything else was written, so a failure here never loses data. */
+          if(!newBatch._found||childWriteError) return;
+          var _pre=newBatch.palletPrefix||'',_want={};
+          palletsData.forEach(function(p){var l=(p.palletLabel||'').trim();_want[l?((_pre&&!l.startsWith(_pre))?_pre+l:l):String(p.palletNo)]=(p.rows||[]).length;});
+          return supabase.from('pallets').select('id,pallet_number,sample_rows(id,sample_number)').eq('inspection_id',realId).then(function(r){
+            if(r.error||!r.data){childWriteError='Could not check the saved pallets.';return;}
+            var gone=r.data.filter(function(x){return !(x.pallet_number in _want);}).map(function(x){return x.id;}),rows=[];
+            r.data.forEach(function(x){if(x.pallet_number in _want)(x.sample_rows||[]).forEach(function(s){if(s.sample_number>_want[x.pallet_number])rows.push(s.id);});});
+            var err=function(d){if(d.error&&!childWriteError)childWriteError=d.error.message;};
+            return Promise.all([gone.length?supabase.from('pallets').delete().in('id',gone).then(err):null,rows.length?supabase.from('sample_rows').delete().in('id',rows).then(err):null]);
+          });
+        }).then(function(){
+          /* grapes edit: delete the saved samples the user removed (they used to stay in the DB, come back on reopen and
+             count in the averages). Last, so a failed save never loses data; re-read because a blocked delete gives no error. */
+          var _rm=(newBatch.deletedRowIds||[]).filter(function(x){return !reusedRowIds[x];});
+          if(!_rm.length||childWriteError) return;
+          return supabase.from('sample_rows').delete().eq('inspection_id',realId).in('id',_rm).then(function(d){
+            if(d.error){childWriteError='A removed sample is still saved: '+d.error.message;return;}
+            return supabase.from('sample_rows').select('id').in('id',_rm).then(function(c){
+              if(c.error||(c.data||[]).length) childWriteError='A removed sample is still saved.';
+            });
+          });
+        }).then(function(){
           if(onDone){
             if(childWriteError){onDone('Some changes did not save: '+childWriteError+' Please check your connection and save again.');}
             else{onDone(null,realId);}
@@ -18806,7 +19181,7 @@ function App(){
         sampleDefectsMap[key]=_rowDefects[i]||{};
       });
       supabase.from('defects').select('id,key').then(function(defRes){
-        if(defRes.error||!defRes.data){console.error('[DalOS] Defects fetch error — skipping defect readings');if(onDone){onDone(null,realId);onDone=null;}return;}
+        if(defRes.error||!defRes.data){console.error('[DalOS] Defects fetch error');if(onDone){onDone('The defect list could not be read, so defect values were not saved. Your data is still here. Check your connection and save again.');onDone=null;}return;}
         var defMap={};
         defRes.data.forEach(function(d){defMap[d.key]=d.id;});
         var readings=[];
@@ -18836,37 +19211,7 @@ function App(){
           if(onDone){onDone(null,realId);onDone=null;}
         });
       });
-    }).catch(function(e){console.error('[DalOS] Save failed:',e.message);});
-
-    /* ── Save sticker checks ── */
-    if(newBatch.stickerChecks){
-      var stickerRows=Object.keys(newBatch.stickerChecks).map(function(k){
-        return {inspection_id:realId,field_key:k,confirmed:!!newBatch.stickerChecks[k]};
-      });
-      if(stickerRows.length>0){
-        supabase.from('inspection_sticker_checks').delete().eq('inspection_id',realId).then(function(){
-          supabase.from('inspection_sticker_checks').insert(stickerRows).then(function(r){
-            if(r.error) console.error('[DalOS] Sticker checks save error:',r.error.message);
-            else console.log('[DalOS] Sticker checks saved:',stickerRows.length);
-          });
-        });
-      }
-    }
-    /* ── Save clearance items ── */
-    /* Same rule as the atomic payload: on-screen labels, answered items only, no 'Compliant' default. */
-    var clearanceRows=CLEARANCE_ITEMS.map(function(label,idx){
-      var st=(newBatch.clearance||{})['c'+idx];
-      return (st==='Compliant'||st==='Non-Compliant')?{inspection_id:realId,item_index:idx,item_label:label,status:st}:null;
-    }).filter(Boolean);
-    if(clearanceRows.length>0){
-      /* Delete existing first (handles edit), then insert fresh */
-      supabase.from('inspection_clearance').delete().eq('inspection_id',realId).then(function(){
-        supabase.from('inspection_clearance').insert(clearanceRows).then(function(r){
-          if(r.error) console.error('[DalOS] Clearance save error:',r.error.message);
-          else console.log('[DalOS] Clearance saved:',clearanceRows.length);
-        });
-      });
-    }
+    }).catch(function(e){console.error('[DalOS] Save failed:',e.message);if(onDone){onDone('RETRY:Save didn’t finish. Your data is still here. Check your connection and tap Save again.');onDone=null;}});
   }).catch(function(e){
     console.error('[DalOS] ID generation failed:',e);
     if(onDone){ onDone((e&&e.message)||'ID generation failed'); onDone=null; }
