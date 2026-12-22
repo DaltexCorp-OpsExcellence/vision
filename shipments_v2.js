@@ -738,7 +738,7 @@ function createInstance(host,O){
      '<div class="sv2-derived">Auto · Month <b id="sv2-dmonth">—</b> · Week <b id="sv2-dweek">—</b></div>'+
      '<div class="sv2-st">Destination &amp; documents</div>'+
      '<div class="sv2-grid">'+
-      fld(ar('Client','العميل'),'client','text',{list:'sv2-dl-client'})+fld(ar('Destination Country','الدولة'),'country','text',{list:'sv2-dl-country'})+
+      selO(ar('Client','العميل'),'client')+fld(ar('Destination Country','الدولة'),'country','text',{list:'sv2-dl-country'})+   /* 2026-12-22 Tarek: Client from the list only */
       fld(ar('Country 2','الدوله 2'),'country2','text',{list:'sv2-dl-country'})+fld(ar('Shipping Port','ميناء الشحن'),'port','text',{list:'sv2-dl-port'})+
       fld(ar('Invoice No.','رقم الفاتوره'),'invoice','text',{mono:1})+fld(ar('Permit No.','رقم الاذن'),'permit','text',{mono:1})+
       fld(ar('Work Order','امر الشغل'),'workorder','text',{mono:1})+
@@ -793,7 +793,7 @@ function createInstance(host,O){
      '<div class="sv2-derived">Auto · Month <b id="sv2-dmonth">—</b> · Week <b id="sv2-dweek">—</b></div>'+
      '<div class="sv2-st">Destination &amp; documents</div>'+
      '<div class="sv2-grid'+(OC?' sv2-ocg':'')+'">'+
-      (OC?selO(ar('Client','العميل'),'client',{cls:'oc-full'}):fld(ar('Client','العميل'),'client','text',{list:'sv2-dl-client'}))+
+      (OC?selO(ar('Client','العميل'),'client',{cls:'oc-full'}):selO(ar('Client','العميل'),'client'))+   /* 2026-12-22 Tarek: Potatoes Client from the list only (no free text) */
       fld(ar('Destination Country','الدولة'),'country','text',{list:'sv2-dl-country'})+fld(ar('Country 2','الدوله 2'),'country2','text',{list:'sv2-dl-country'})+
       (OC?selO(ar('Shipping Port','ميناء الشحن'),'port',{cls:'oc-full'}):fld(ar('Shipping Port','ميناء الشحن'),'port','text',{list:'sv2-dl-port'}))+
       fld(ar('Destination Port','ميناء الوصول'),'dport','text',{list:'sv2-dl-dport'})+   /* 2026-12-03 Tarek: destination port (free text + suggestions) */
@@ -965,10 +965,15 @@ function createInstance(host,O){
   /* Potatoes managed lists (PTM). Never rejects: a failed read just leaves that list on PT_LISTS. */
   function ptSafe(q){try{return Promise.resolve(q).then(function(r){return r&&!r.error?(r.data||[]):null;},function(){return null;});}catch(e){return Promise.resolve(null);}}
   function ptLoadManaged(){
-    var keys=Object.keys(OC_PT_KEYS).map(function(n){return OC_PT_KEYS[n];}),names=Object.keys(PT_MASTER_KEYS);
-    return Promise.all([ptSafe(sb.from('ref_options').select('code,list_key,label_ar,label_en,active,sort_order').eq('product_id','potatoes').in('list_key',keys).order('sort_order'))]
+    /* 2026-12-22 (Tarek): Client = the shared Field crops client list (ref_options other_crops/client, English name first),
+       not the System config masters. Saved value is still the name (text). A failed read falls back as before. */
+    var keys=Object.keys(OC_PT_KEYS).map(function(n){return OC_PT_KEYS[n];}),names=Object.keys(PT_MASTER_KEYS).filter(function(n){return n!=='clients';});
+    return Promise.all([ptSafe(sb.from('ref_options').select('code,list_key,label_ar,label_en,active,sort_order').eq('product_id','potatoes').in('list_key',keys).order('sort_order')),
+        ptSafe(sb.from('ref_options').select('label_ar,label_en,active,sort_order').eq('product_id','other_crops').eq('list_key','client').order('sort_order'))]
       .concat(names.map(function(n){return ptSafe(sb.rpc('config_list_values',{p_product:'potatoes',p_list:PT_MASTER_KEYS[n]}));})))
-      .then(function(r){var ms={};names.forEach(function(n,i){ms[n]=r[i+1];});REF.pt=ptBuildLists(r[0],OC_PT_KEYS,ms);},function(){REF.pt=null;});}
+      .then(function(r){var ms={};names.forEach(function(n,i){ms[n]=r[i+2];});REF.pt=ptBuildLists(r[0],OC_PT_KEYS,ms);
+        var cl=Array.isArray(r[1])?r[1].filter(function(o){return o&&o.active!==false&&(o.label_en||o.label_ar);}).sort(function(x,y){return (+x.sort_order||0)-(+y.sort_order||0);}).map(function(o){return String(o.label_en||o.label_ar);}):[];
+        if(cl.length){REF.pt.lists.clients=cl;REF.pt.src.clients='ref';}},function(){REF.pt=null;});}
   /* Potatoes' counterpart of ocLists(): PT_LISTS itself unless the managed lists are on and loaded */
   function ptLists(){return ptListsFrom(PTM?REF.pt:null);}
   /* potato suggestions = the sheet's defaults + whatever is already in this product's list */
@@ -1004,7 +1009,8 @@ function createInstance(host,O){
     if(OC){fillOc('crop','crop',CROP||cur.crop);var ce_=el('crop');if(ce_&&CROP){ce_.value=CROP;ce_.disabled=true;ce_.title='Set by the crop you opened';}fillOc('station','packing_station',cur.station);fillOc('vessel','transport',cur.vessel);
       fillOc('client','client',cur.client);fillOc('port','port',cur.receiving_port);
       var OL=ocLists();fillSelect('sector',OL.sectors,cur.sector||'');fillSelect('pseason',OL.cropSeasons,cur.season||'');return;}
-    if(PT){var PL=ptLists();fillSelect('station',PL.stations,cur.station||'');fillSelect('sector',PL.sectors,cur.sector||'');fillSelect('pseason',PL.cropSeasons,cur.season||'');return;}
+    if(PT){var PL=ptLists();fillSelect('station',PL.stations,cur.station||'');fillSelect('client',PL.clients,cur.client||'');   /* a saved name not in the list stays on its shipment */
+      fillSelect('sector',PL.sectors,cur.sector||'');fillSelect('pseason',PL.cropSeasons,cur.season||'');return;}
     fillSelect('status',STATUS_OPTS,cur.status||'');
     fillSelect('client',REF.clients,cur.client||'');
     fillSubclients(cur.subclient||'');
