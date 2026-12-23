@@ -982,9 +982,12 @@ var SV2_SALES_REGION_ENABLED=false;
 var SV2_PIVOT_FORM_V2=true;   /* 2026-11-26 Tarek: Potatoes + (Pivot) Other Crops form v2 on prod (DB sv2_pivot_form_v2_20261126 LIVE) */
 </script>
 <script>/* Rejection flow (rejection.js, promoted 2026-12-06, Tarek): reject with reason + evidence → email → QC manager review → append-only log. */
-var REJECT_FLOW_ENABLED=true;</script>
-<script src="rejection.js?v=75f550f959"></script>
-<script src="vision.js?v=da4a68c205"></script>
+var REJECT_FLOW_ENABLED=true;
+/* Rejection Review v2 (rejection_v2.js): loaded on prod but hidden until the DB switch goes live (dalos-vision-dev: supabase/cutover/README.md). */
+var REJECT_V2_ENABLED=true;</script>
+<script src="rejection.js?v=3453f58998"></script>
+<script src="rejection_v2.js?v=8617a7e1cd"></script>
+<script src="vision.js?v=cb4f044e20"></script>
 <script>
 /* Fade the entry splash once the app shell first paints (React commits to #root),
    with a hard fallback so it can never stick. */
