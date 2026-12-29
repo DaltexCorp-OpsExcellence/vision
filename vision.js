@@ -10624,6 +10624,54 @@ function ClientQCMgmt(props){
   /* Rendered from BOTH the form branch and the list branch. The form is an early return
      (`if(showNew)`), so a modal defined only in the list tree could never appear while the form was
      open — it surfaced only after "Back", by which point editRep was cleared. */
+  /* Score pill, same colours as the detail pane's scoreStyle */
+  function cqcScorePill(s){return {padding:'3px 10px',borderRadius:12,fontSize:12,fontWeight:500,
+    background:s==='GREEN'?'var(--green-bg)':s==='RED'?'#fff0f0':'var(--amber-bg)',
+    color:s==='GREEN'?'var(--green)':s==='RED'||s==='NFA'?'var(--red)':'var(--amber)'};}
+  /* "This container already has a QC report": drawn by the list and by the form, because the form is an early return */
+  function renderCqcDupModal(){
+    return cqcDup&&cqcDup.length>0&&ce('div',{style:{position:'fixed',inset:0,zIndex:9200,background:'rgba(20,28,22,0.55)',display:'flex',alignItems:'center',justifyContent:'center',padding:16}},
+      ce('div',{style:{width:460,maxWidth:'100%',background:'var(--card)',border:'1px solid var(--border2)',borderRadius:16,overflow:'hidden'}},
+        ce('div',{style:{height:4,background:'var(--amber)'}}),
+        ce('div',{style:{padding:'20px 22px'}},
+          ce('div',{style:{display:'flex',gap:11,alignItems:'flex-start',marginBottom:14}},
+            ce('span',{style:{flex:'none',width:34,height:34,borderRadius:9,background:'var(--amber-bg)',border:'1px solid var(--amber-border)',display:'flex',alignItems:'center',justifyContent:'center',color:'var(--amber)',fontSize:17}},'⚠'),
+            ce('div',null,
+              ce('div',{style:{fontFamily:'var(--font-display)',fontSize:16,lineHeight:1.25}},
+                cqcDup.length>1?'This container already has '+cqcDup.length+' QC reports':'This container already has a QC report'),
+              ce('div',{style:{fontSize:12,color:'var(--text2)',marginTop:4,lineHeight:1.5}},
+                'If the client revised the score, record it on the existing report instead of creating a second one.')
+            )
+          ),
+          ce('div',{style:{border:'1px solid var(--border)',borderRadius:8,overflow:'hidden',marginBottom:16}},
+            cqcDup.map(function(d,di){
+              return ce('div',{key:d.id,style:{padding:'8px 11px',borderBottom:di===cqcDup.length-1?'none':'1px solid var(--border)',display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}},
+                ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:12,fontWeight:500}},d.container_number||'—'),
+                d.score&&ce('span',{style:cqcScorePill(d.score)},d.score),
+                ce('span',{style:{fontSize:11,color:'var(--text3)'}},
+                  (d.sub_client||d.client||'—')
+                  +(d.created_at?' · '+new Date(d.created_at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}):'')
+                  +' · '+d.sample_count+' sample'+(String(d.sample_count)==='1'?'':'s')
+                  +(Number(d.revision_count)>0?' · '+d.revision_count+' revision'+(Number(d.revision_count)===1?'':'s'):'')),
+                ce('button',{className:'btn btn-secondary btn-sm',style:{marginLeft:'auto',fontSize:11},
+                  onClick:function(){var id=d.id;setShowNew(false);clearForm();setSelRep(id);}},'Open it')
+              );
+            })
+          ),
+          ce('div',{style:{display:'flex',gap:7,flexWrap:'wrap',justifyContent:'flex-end'}},
+            ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setCqcDup(null);}},'Back to form'),
+            ce('button',{className:'btn btn-primary btn-sm',onClick:function(){
+              var first=cqcDup[0];setShowNew(false);clearForm();setSelRep(first.id);
+              var target=reports.find(function(x){return x.id===first.id;});
+              if(target) openRevModal(target,'downgrade');
+            }},'Record upgrade or downgrade'),
+            ce('button',{className:'btn btn-secondary btn-sm',style:{color:'var(--text3)'},
+              onClick:function(){setCqcDup(null);cqcDupAckRef.current=true;setTimeout(function(){saveReport();},0);}},'Create anyway')
+          )
+        )
+      )
+    );
+  }
   function renderCqcClassifyModal(){
     if(!cqcClassify) return null;
     function pill(s){
@@ -10752,14 +10800,14 @@ function ClientQCMgmt(props){
       var acc={};
       function page(from){
         return supabase.from('inspections')
-          .select('container_number')
+          .select('container_number,product_id')
           .eq('season_id',config.activeSeasonId)
           .not('container_number','is',null)
           .range(from,from+999)
           .then(function(r){
             if(r.error){console.error('[DalOS] inspection container fetch error:',r.error.message);return acc;}
             var batch=r.data||[];
-            batch.forEach(function(row){var n=normContainer(row.container_number);if(n)acc[n]=true;});
+            batch.forEach(function(row){var n=normContainer(row.container_number);if(n)acc[row.product_id+'|'+n]=true;}); /* same product only: a container can carry several */
             if(batch.length<1000) return acc;
             return page(from+1000);
           });
@@ -10779,7 +10827,7 @@ function ClientQCMgmt(props){
         if(res.error){console.error('[DalOS] CQC load error:',res.error.message);setCqcLoad({state:'error',err:res.error.message||''});return;}
         var mapped=(res.data||[]).map(function(r){
           /* live match: report container present in this season's inspection container set */
-          var _liveMatched=(containerSet[normContainer(r.container_number)]===true);
+          var _liveMatched=(containerSet[r.product_id+'|'+normContainer(r.container_number)]===true);
           return {
             id:r.id, container:r.container_number||'', stickerAvailable:r.sticker_available||'',
             traceCode:r.trace_code||'', packhouse:(config.packhouses&&r.packhouse_id&&config.packhouses.find(function(p){return p.id===r.packhouse_id;})&&config.packhouses.find(function(p){return p.id===r.packhouse_id;}).name)||r.packhouse_id||'', cropCategory:r.product_id||'',
@@ -11123,6 +11171,7 @@ function ClientQCMgmt(props){
     return batches.find(function(b){
       var bc=(b.container||'').toUpperCase().replace(/\s+/g,'');
       if(!bc||bc!==n) return false;
+      if(b.crop!==(selCqcProd||'grapes')) return false; /* same product only */
       /* Match by UUID if available, otherwise by name */
       if(viewedSeasonId&&b.seasonId) return b.seasonId===viewedSeasonId;
       return (b.season||'2025/26')===viewedSeasonName;
@@ -11400,6 +11449,9 @@ function ClientQCMgmt(props){
       .eq('product_id',selCqcProd||'grapes')
       .order('date',{ascending:false})
       .limit(20);
+    /* container numbers come back in later seasons: search only the open season, the one the report saves into */
+    var lookupSeason=config.activeSeasonId||config.trueActiveSeasonId||null;
+    if(lookupSeason) q=q.eq('season_id',lookupSeason);
     q.then(function(res){
       setInspLookupLoading(false);
       setInspLookupDone(true);
@@ -11407,7 +11459,7 @@ function ClientQCMgmt(props){
       setInspLookupResults(res.data||[]);
       /* Also lookup shipment for load_date, client, subclient */
       /* Reads Shipments v2 (the old shipments table stopped updating on 18 Nov 2026) */
-      var sq=supabase.rpc('sv2_cqc_container_lookup',{p_container:val,p_product:selCqcProd||'grapes'});
+      var sq=supabase.rpc('sv2_cqc_container_lookup',{p_container:val,p_product:selCqcProd||'grapes',p_season:lookupSeason});
       sq.then(function(sr){
         if(sr.error||!sr.data||sr.data.length===0) return;
         var s=sr.data[0];
@@ -11643,7 +11695,7 @@ function ClientQCMgmt(props){
         p_exclude:null
       }).then(function(res){
         setCqcSaving(false);
-        var hits=(res&&!res.error&&res.data)||[];
+        var hits=((res&&!res.error&&res.data)||[]).filter(function(h){return !h.product_id||h.product_id===(selCqcProd||'grapes');}); /* another product in the same container is not a duplicate */
         if(hits.length>0){setCqcDup(hits);return;}
         cqcDupAckRef.current=true;
         setTimeout(function(){saveReport();},0);
@@ -11926,6 +11978,7 @@ function ClientQCMgmt(props){
     return ce('div',{style:{background:'var(--bg)',minHeight:'100vh'}},
       /* classify step must render here too — the form is an early return */
       renderCqcClassifyModal(),
+      renderCqcDupModal(),
       /* topbar */
       ce('div',{style:{background:'var(--card)',borderBottom:'1px solid var(--border)',padding:'0 26px',height:50,display:'flex',alignItems:'center',justifyContent:'space-between',position:'sticky',top:0,zIndex:20}},
         ce('div',{style:{display:'flex',alignItems:'center',gap:10}},
@@ -12084,7 +12137,7 @@ function ClientQCMgmt(props){
           /* ── Inspection lookup results ── */
           richHeader&&inspLookupLoading&&ce('div',{style:{fontSize:12,color:'var(--text3)',padding:'8px 0'}},'\u23f3 Searching inspections...'),
           richHeader&&inspLookupDone&&inspLookupResults.length===0&&ce('div',{style:{background:'var(--amber-bg)',border:'1px solid var(--amber-border)',borderRadius:6,padding:'8px 12px',fontSize:12,color:'var(--amber)'}},
-            '\u26a0\ufe0f No inspections found for this container \u2014 fields will need to be filled manually.'
+            '\u26a0\ufe0f No '+(selProdObj.name||'')+' inspections found for this container in season '+(((config.seasons||[]).find(function(x){return x.id===(config.activeSeasonId||config.trueActiveSeasonId);})||{}).name||config.activeSeason||'')+' \u2014 fields will need to be filled manually.'
           ),
           richHeader&&inspLookupResults.length>0&&ce('div',{style:{background:'var(--green-bg)',border:'1px solid var(--green-border)',borderRadius:8,padding:'10px 14px',marginBottom:4}},
             ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:8}},
@@ -13413,7 +13466,7 @@ function ClientQCMgmt(props){
       var cont=(row.container_number||'').trim();
       if(!cont){fallback();return;}
       /* Crop from Shipments v2 (the old shipments table stopped updating on 18 Nov 2026) */
-      supabase.rpc('sv2_cqc_container_lookup',{p_container:cont}).then(function(sr){
+      supabase.rpc('sv2_cqc_container_lookup',{p_container:cont,p_season:config.activeSeasonId||config.trueActiveSeasonId||null}).then(function(sr){
         var pid=(sr&&sr.data&&sr.data[0]&&sr.data[0].product_id)||null;
         if(isKnownProd(pid)){startWith(pid);}
         else{fallback();}
@@ -13535,10 +13588,6 @@ function ClientQCMgmt(props){
           if(r.claimedValue>0||r.potentialClaim) parts.push(ce('span',{key:'c',style:{display:'inline-flex',alignItems:'center',gap:3,background:'#fff0f0',color:'var(--red)',border:'1px solid #f5c0c0',borderRadius:4,padding:'2px 7px',fontSize:10,fontWeight:500,marginLeft:4}},'⚠ Claim'));
           return ce('div',{style:{display:'flex',flexWrap:'wrap',gap:4,alignItems:'center'}},parts);
         }
-        /* Score pill, matching the detail pane's scoreStyle (which is scoped to that IIFE). */
-        function cqcScorePill(s){return {padding:'3px 10px',borderRadius:12,fontSize:12,fontWeight:500,
-          background:s==='GREEN'?'var(--green-bg)':s==='RED'?'#fff0f0':'var(--amber-bg)',
-          color:s==='GREEN'?'var(--green)':s==='RED'||s==='NFA'?'var(--red)':'var(--amber)'};}
         /* ── Score-revision chip: shown next to the score wherever a report has been upgraded/downgraded ── */
         function revChip(r,extraStyle){
           var revs=(r.revisions||[]).filter(function(v){return v.direction!=='correction';});
@@ -13568,47 +13617,7 @@ function ClientQCMgmt(props){
           /* ── Classify step: scores changed in the edit form ── */
           renderCqcClassifyModal(),
           /* ── Duplicate-container warning: routes a would-be clone into the revision flow ── */
-          cqcDup&&cqcDup.length>0&&ce('div',{style:{position:'fixed',inset:0,zIndex:9200,background:'rgba(20,28,22,0.55)',display:'flex',alignItems:'center',justifyContent:'center',padding:16}},
-            ce('div',{style:{width:460,maxWidth:'100%',background:'var(--card)',border:'1px solid var(--border2)',borderRadius:16,overflow:'hidden'}},
-              ce('div',{style:{height:4,background:'var(--amber)'}}),
-              ce('div',{style:{padding:'20px 22px'}},
-                ce('div',{style:{display:'flex',gap:11,alignItems:'flex-start',marginBottom:14}},
-                  ce('span',{style:{flex:'none',width:34,height:34,borderRadius:9,background:'var(--amber-bg)',border:'1px solid var(--amber-border)',display:'flex',alignItems:'center',justifyContent:'center',color:'var(--amber)',fontSize:17}},'⚠'),
-                  ce('div',null,
-                    ce('div',{style:{fontFamily:'var(--font-display)',fontSize:16,lineHeight:1.25}},
-                      cqcDup.length>1?'This container already has '+cqcDup.length+' QC reports':'This container already has a QC report'),
-                    ce('div',{style:{fontSize:12,color:'var(--text2)',marginTop:4,lineHeight:1.5}},
-                      'If the client revised the score, record it on the existing report instead of creating a second one.')
-                  )
-                ),
-                ce('div',{style:{border:'1px solid var(--border)',borderRadius:8,overflow:'hidden',marginBottom:16}},
-                  cqcDup.map(function(d,di){
-                    return ce('div',{key:d.id,style:{padding:'8px 11px',borderBottom:di===cqcDup.length-1?'none':'1px solid var(--border)',display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}},
-                      ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:12,fontWeight:500}},d.container_number||'—'),
-                      d.score&&ce('span',{style:cqcScorePill(d.score)},d.score),
-                      ce('span',{style:{fontSize:11,color:'var(--text3)'}},
-                        (d.sub_client||d.client||'—')
-                        +(d.created_at?' · '+new Date(d.created_at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}):'')
-                        +' · '+d.sample_count+' sample'+(String(d.sample_count)==='1'?'':'s')
-                        +(Number(d.revision_count)>0?' · '+d.revision_count+' revision'+(Number(d.revision_count)===1?'':'s'):'')),
-                      ce('button',{className:'btn btn-secondary btn-sm',style:{marginLeft:'auto',fontSize:11},
-                        onClick:function(){setCqcDup(null);setShowNew(false);setSelRep(d.id);}},'Open it')
-                    );
-                  })
-                ),
-                ce('div',{style:{display:'flex',gap:7,flexWrap:'wrap',justifyContent:'flex-end'}},
-                  ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setCqcDup(null);}},'Back to form'),
-                  ce('button',{className:'btn btn-primary btn-sm',onClick:function(){
-                    var first=cqcDup[0];setCqcDup(null);setShowNew(false);setSelRep(first.id);
-                    var target=reports.find(function(x){return x.id===first.id;});
-                    if(target) openRevModal(target,'downgrade');
-                  }},'Record upgrade or downgrade'),
-                  ce('button',{className:'btn btn-secondary btn-sm',style:{color:'var(--text3)'},
-                    onClick:function(){setCqcDup(null);cqcDupAckRef.current=true;setTimeout(function(){saveReport();},0);}},'Create anyway')
-                )
-              )
-            )
-          ),
+          renderCqcDupModal(),
           /* ── Score revision modal (upgrade / downgrade) ── */
           revModal&&(function(){
             var up=revModal.direction==='upgrade';
