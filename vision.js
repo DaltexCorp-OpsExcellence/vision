@@ -11679,6 +11679,10 @@ function ClientQCMgmt(props){
       daltexClass:fDaltexCls,clientClass:fClientCls,wax:fWax,
       score:fScore,brix:fBrix,brixIssue:fBrixIssue,cartonIssue:fCartonIssue,sizeIssue:fSizeIssue,brixIssuePct:fBrixIssuePct?parseFloat(fBrixIssuePct):null,underweightPct:fUnderweightPct?parseFloat(fUnderweightPct):null,
       totalDefect:parseFloat(fTotalDef)||0,
+      /* shown until the list reloads: the averages, because totalDefect is the sum of the samples */
+      sampleAvgTotal:cqcSamples.length>0?cqcAvgTotalDefect:null,
+      sectionAvgs:cqcSamples.length>0?{Major:cqcAvgMajor,Minor:cqcAvgMinor}:{},
+      sampleCount:cqcSamples.length,
       defects:(function(){
         var d={};
         Object.keys(defVals).forEach(function(k){d[k]=parseFloat(defVals[k])||0;});
@@ -12106,11 +12110,11 @@ function ClientQCMgmt(props){
                 ce('div',{style:{width:18,height:18,borderRadius:4,border:'2px solid '+(isSelected?'#fff':'var(--green)'),background:isSelected?'rgba(255,255,255,0.3)':'transparent',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0}},
                   isSelected&&ce('svg',{width:10,height:10,viewBox:'0 0 10 10'},ce('polyline',{points:'1.5,5 4,7.5 8.5,2',stroke:'#fff',strokeWidth:1.8,fill:'none',strokeLinecap:'round',strokeLinejoin:'round'}))
                 ),
-                ce('div',{style:{flex:1,display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:6}},
+                ce('div',{className:'cqc-match'},
                   [['ID',r.id],['Packhouse',phName],['Farm',[farmName,farm2Name].filter(Boolean).join(' / ')||'\u2014'],['Variety',varDisplay||'\u2014'],['Date',r.date||'\u2014'],['Plot',[r.plot,r.plot2].filter(Boolean).join(', ')||'\u2014'],['Trace',r.trace_code||'\u2014'],['Status',r.status||'\u2014']].map(function(item){
                     return ce('div',{key:item[0],style:{minWidth:0}},
                       ce('div',{style:{fontSize:9,color:isSelected?'rgba(255,255,255,0.7)':'var(--text3)',textTransform:'uppercase',letterSpacing:'.05em'}},(item[0])),
-                      ce('div',{style:{fontSize:11,fontWeight:500,color:isSelected?'#fff':'var(--text2)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},(item[1]))
+                      ce('div',{className:'cqc-match-v',title:item[1],style:{fontSize:11,fontWeight:500,color:isSelected?'#fff':'var(--text2)'}},(item[1]))
                     );
                   })
                 )
@@ -12527,15 +12531,15 @@ function ClientQCMgmt(props){
         ce('div',{className:'card',style:{marginBottom:12,padding:0,overflow:'visible'}},
           ce('div',{style:{padding:'10px 16px',borderBottom:'1px solid var(--border)',display:'flex',alignItems:'center',background:'var(--bg2)'}},
             /* Single row: [title + pills] left | [controls] right */
-            ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,width:'100%'}},
+            ce('div',{className:'cqc-samp-head'},
               /* Left: title + pills */
-              ce('div',{style:{display:'flex',alignItems:'center',gap:10,flex:1,minWidth:0,overflow:'hidden'}},
+              ce('div',{className:'cqc-samp-left'},
                 ce('div',{className:'section-title',style:{marginBottom:0,flexShrink:0}},
                   ce('div',{className:'section-title-bar',style:{background:'#3a7a4a'}}),
                   'Client sample readings'
                 ),
               /* Live stat pills — appear once samples exist */
-              cqcSamples.length>0&&ce('div',{style:{display:'flex',alignItems:'center',gap:6,flexWrap:'nowrap',overflow:'hidden',minWidth:0}},
+              cqcSamples.length>0&&ce('div',{className:'cqc-samp-pills'},
                 /* Avg Total */
                 ce('div',{style:{display:'flex',alignItems:'center',gap:5,padding:'3px 10px',borderRadius:20,flexShrink:0,
                   background:cqcAvgTotalDefect>10?'#fdf0ee':cqcAvgTotalDefect>5?'#fef6e8':'#eef6ef',
@@ -12618,7 +12622,7 @@ function ClientQCMgmt(props){
             function mkColgroup(){
               return ce('colgroup',null,
                 ce('col',{style:{width:52}}),
-                allDefs.map(function(item,i){return ce('col',{key:'d'+i,style:{width:64}});}),
+                allDefs.map(function(item,i){return ce('col',{key:'d'+i,className:'cqc-dcol'});}),
                 ce('col',{style:{width:72}}),
                 hdrs0.map(function(h,i){return ce('col',{key:'m'+i,style:{width:mW[h]||60}});}),
                 ce('col',{style:{width:28}})
@@ -12667,7 +12671,7 @@ function ClientQCMgmt(props){
                   ),
                   /* Row 2 — defect names + metadata field names */
                   ce('tr',null,
-                    ce('th',{style:{padding:'4px 10px',background:'var(--bg2)',border:'1px solid var(--border)',fontSize:10,color:'var(--text3)',textAlign:'left'}},'Sample'),
+                    ce('th',{style:{padding:'4px 2px',background:'var(--bg2)',border:'1px solid var(--border)',fontSize:9,letterSpacing:0,color:'var(--text3)',textAlign:'center'}},'Sample'),
                     allDefs.map(function(item){
                       var def=item.def; var sec=item.sec;
                       var sName2=(sec.section||'').toLowerCase();
@@ -12678,9 +12682,9 @@ function ClientQCMgmt(props){
                       return ce('th',{key:def.key,
                         style:{padding:'3px 5px',border:'1px solid var(--border)',textAlign:'center',fontSize:9,
                           fontWeight:500,color:dText,background:dBg,
-                          whiteSpace:'normal',width:62,verticalAlign:'bottom'}},
+                          whiteSpace:'normal',verticalAlign:'bottom'}},
                         ce('div',{onMouseEnter:function(en){return function(e){showTip(en,e);};}(def.en),onMouseLeave:hideTip,
-                          style:{height:26,overflow:'hidden',lineHeight:1.3,cursor:'default',wordBreak:'break-word',textAlign:'center'}},
+                          style:{minHeight:26,lineHeight:1.3,letterSpacing:0,cursor:'default',overflowWrap:'break-word',textAlign:'center'}},
                           def.en));
                     }),
                     ce('th',{style:{padding:'4px 8px',background:'var(--bg2)',border:'1px solid var(--border)',fontSize:10,color:'var(--text3)',textAlign:'center',fontWeight:600}},'%'),
@@ -12747,7 +12751,7 @@ function ClientQCMgmt(props){
                         return ce('td',{key:def.key,style:{padding:0,border:'1px solid var(--border)'}},
                           ce('input',{
                             type:'number',step:'0.1',min:'0',value:v,
-                            style:{width:52,border:'none',background:over?'var(--red-bg)':'transparent',
+                            style:{width:'100%',boxSizing:'border-box',border:'none',background:over?'var(--red-bg)':'transparent',
                               color:over?'var(--red)':'var(--text)',textAlign:'right',
                               fontFamily:'var(--font-mono)',fontSize:12,padding:'4px 5px',display:'block',outline:'none'},
                             onChange:function(idx,key){return function(e){updateCqcSampleDefect(idx,key,e.target.value);};}(si,def.key),
@@ -12757,14 +12761,17 @@ function ClientQCMgmt(props){
                               var isTab=e.key==='Tab';
                               var isAltEnter=e.key==='Enter'&&e.altKey;
                               if(isTab||isAltEnter){
-                                e.preventDefault();
                                 var row=parseInt(e.target.getAttribute('data-row'));
                                 var col=parseInt(e.target.getAttribute('data-col'));
                                 var numCols=allDefs.length;
                                 var target;
                                 if(isTab){
-                                  /* Tab — move right, wrap to next row */
-                                  if(col<numCols-1){
+                                  /* Tab — move right, wrap to next row; Shift+Tab — move left, wrap to previous row */
+                                  if(e.shiftKey){
+                                    target=col>0
+                                      ?document.querySelector('table.cqc-grid input[data-row="'+row+'"][data-col="'+(col-1)+'"]')
+                                      :document.querySelector('table.cqc-grid input[data-row="'+(row-1)+'"][data-col="'+(numCols-1)+'"]');
+                                  } else if(col<numCols-1){
                                     target=document.querySelector('table.cqc-grid input[data-row="'+row+'"][data-col="'+(col+1)+'"]');
                                   } else {
                                     target=document.querySelector('table.cqc-grid input[data-row="'+(row+1)+'"][data-col="0"]');
@@ -12774,6 +12781,8 @@ function ClientQCMgmt(props){
                                   target=document.querySelector('table.cqc-grid input[data-row="'+(row+1)+'"][data-col="'+col+'"]');
                                   if(!target) target=document.querySelector('table.cqc-grid input[data-row="0"][data-col="'+col+'"]');
                                 }
+                                /* no cell that way (first or last of the grid): leave Tab to the browser, so focus can leave the grid */
+                                if(target||isAltEnter) e.preventDefault();
                                 if(target) target.focus();
                               }
                             }
@@ -13239,11 +13248,11 @@ function ClientQCMgmt(props){
         /* COMMENTS + LINKS */
         ce('div',{className:'card'},
           ce('div',{className:'section-title'},ce('div',{className:'section-title-bar',style:{background:'#5a7ab0'}}),'Comments & links'),
-          ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}},
+          ce('div',{className:'cqc-pair'},
             ce('div',{className:'form-field'},ce('label',{className:'form-label'},'Packaging comments (damaged pallets/cartons/labelling/weight)'),ce('textarea',{className:'form-input',rows:2,value:fPkgComments,onChange:function(e){setPkgComments(e.target.value);},style:{resize:'vertical'}})),
             ce('div',{className:'form-field'},ce('label',{className:'form-label'},'General appearance / comments'),ce('textarea',{className:'form-input',rows:2,value:fGeneral,onChange:function(e){setGeneral(e.target.value);},style:{resize:'vertical'}}))
           ),
-          ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:10}},
+          ce('div',{className:'cqc-pair'},
             ce('div',{className:'form-field'},ce('label',{className:'form-label'},'Possible cause of problem / response'),ce('textarea',{className:'form-input',rows:2,value:fCause,onChange:function(e){setCause(e.target.value);},style:{resize:'vertical'}})),
             ce('div',null,
               ce('div',{className:'form-field'},ce('label',{className:'form-label'},'Photo / data logger link'),ce('input',{className:'form-input',value:fPhotoLink,onChange:function(e){setPhotoLink(e.target.value);},placeholder:'https://drive.google.com/...'})),
@@ -13863,14 +13872,14 @@ function ClientQCMgmt(props){
             var matchedB=batches.find(function(b){return b.id===r.batchId;});
             function scoreStyle(s){return {padding:'3px 10px',borderRadius:12,fontSize:12,fontWeight:500,background:s==='GREEN'?'var(--green-bg)':s==='RED'?'#fff0f0':'var(--amber-bg)',color:s==='GREEN'?'var(--green)':s==='RED'?'var(--red)':'var(--amber)'};};
             return ce('div',{id:'cqc-detail-panel',style:{background:'var(--card)',border:'1px solid var(--border)',borderLeft:'4px solid '+(r.score==='GREEN'?'var(--green)':r.score==='RED'||r.score==='NFA'?'var(--red)':r.score==='AMBER'?'var(--amber)':'var(--border)'),borderRadius:'var(--r2)',padding:'16px 18px',marginTop:4,boxShadow:'0 1px 3px rgba(0,0,0,.04)'}},
-              ce('div',{className:'cqc-dp-head',style:{display:'flex',alignItems:'center',gap:10,marginBottom:16}},
-                ce('button',{style:{display:'flex',alignItems:'center',gap:4,color:'var(--text3)',fontSize:13,cursor:'pointer',background:'none',border:'none',padding:0},onClick:function(){setSelRep(null);}},'← Back'),
+              ce('div',{className:'cqc-dp-head',style:{display:'flex',flexWrap:'wrap',alignItems:'center',gap:10,marginBottom:16}},
+                ce('button',{style:{display:'flex',alignItems:'center',gap:4,color:'var(--text3)',fontSize:13,cursor:'pointer',background:'none',border:'none',padding:0,whiteSpace:'nowrap'},onClick:function(){setSelRep(null);}},'← Back'),
                 ce('span',{style:{color:'var(--text3)'}},'/ '),
-                ce('span',{style:{fontSize:15,fontWeight:500,fontFamily:'var(--font-mono)'}},r.container||r.qcReportNumber||r.id),
+                ce('span',{style:{fontSize:15,fontWeight:500,fontFamily:'var(--font-mono)',whiteSpace:'nowrap'}},r.container||r.qcReportNumber||r.id),
                 r.score&&ce('span',{style:scoreStyle(r.score)},r.score),
-                r.matched&&ce('span',{style:{display:'inline-flex',alignItems:'center',gap:3,background:'var(--green-bg)',color:'var(--green)',border:'1px solid var(--green-border)',borderRadius:6,padding:'3px 8px',fontSize:11,fontWeight:500}},'✓ Matched'),
+                r.matched&&ce('span',{style:{display:'inline-flex',alignItems:'center',gap:3,background:'var(--green-bg)',color:'var(--green)',border:'1px solid var(--green-border)',borderRadius:6,padding:'3px 8px',fontSize:11,fontWeight:500,whiteSpace:'nowrap'}},'✓ Matched'),
                 (r.claimedValue>0||r.potentialClaim)&&ce('span',{style:{background:'#fff0f0',color:'var(--red)',border:'1px solid #f5c0c0',borderRadius:6,padding:'3px 8px',fontSize:11,fontWeight:500}},r.claimedValue>0?'⚠ '+(r.claimedCurrency||'')+' '+r.claimedValue.toLocaleString()+' claimed':'⚠ Potential claim'),
-                ce('div',{style:{marginLeft:'auto',display:'flex',gap:6}},
+                ce('div',{style:{marginLeft:'auto',display:'flex',flexWrap:'wrap',justifyContent:'flex-end',gap:6}},
                   perms&&perms.createClientQC&&ce('button',{className:'btn btn-sm',title:'Client upgraded this score',
                     style:{fontSize:12,background:'var(--green-bg)',border:'1px solid var(--green-border)',color:'var(--green)'},
                     onClick:function(){openRevModal(r,'upgrade');}},'↑ Upgrade'),
@@ -13938,7 +13947,7 @@ function ClientQCMgmt(props){
                     ):null
                   ),
                   ce('div',{style:{flex:'1 1 190px',display:'flex',flexDirection:'column',justifyContent:'center',gap:8,background:'var(--bg2)',borderRadius:'var(--r2)',padding:'12px 16px'}},
-                    ce('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline'}},ce('span',{style:{fontSize:12,color:'var(--text3)'}},'Samples'),ce('span',{style:{fontSize:17,fontWeight:600}},(r.sampleRows||[]).length)),
+                    ce('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline'}},ce('span',{style:{fontSize:12,color:'var(--text3)'}},'Samples'),ce('span',{style:{fontSize:17,fontWeight:600}},r.sampleRows?r.sampleRows.length:(r.sampleCount||0))),
                     ce('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline'}},ce('span',{style:{fontSize:12,color:'var(--text3)'}},'Major avg'),ce('span',{style:{fontSize:17,fontWeight:600,color:'var(--red)'}},r.sectionAvgs&&r.sectionAvgs.Major!=null?r.sectionAvgs.Major.toFixed(2)+'%':'—')),
                     ce('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'baseline'}},ce('span',{style:{fontSize:12,color:'var(--text3)'}},'Minor avg'),ce('span',{style:{fontSize:17,fontWeight:600,color:'var(--amber)'}},r.sectionAvgs&&r.sectionAvgs.Minor!=null?r.sectionAvgs.Minor.toFixed(2)+'%':'—'))
                   )
