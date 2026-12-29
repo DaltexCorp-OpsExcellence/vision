@@ -10767,10 +10767,15 @@ function ClientQCMgmt(props){
       return page(0);
     }
     setCqcLoad({state:'loading',err:''});
+    /* On a page refresh this runs before the season and defect lists are known: wait for them, and ignore any load a newer one replaced */
+    if(!(config&&config._loaded)) return;
+    var stale=false;
     fetchSeasonInspectionContainers().then(function(containerSet){
+    if(stale) return;
     /* paginated: PostgREST caps un-paged reads; the old .limit(200) hid reports beyond 200 (see fetchAllPaged pattern) */
     var cqcQuery=function(){var q=supabase.from('client_qc_reports').select('*, client_qc_defect_readings(bucket_key,value), client_qc_files(id,file_name,file_url,file_type), cqc_sample_rows(id,sample_number,sample_variety_text,sample_variety_id,sample_variety2_id,sample_farm,sample_plot,sample_farm2,sample_plot2,sample_trace_code,notes,score,brix,disputed,dispute_note,cqc_sample_defect_readings(cqc_defect_id,value)), cqc_score_revisions(id,direction,origin,from_score,to_score,sample_numbers,sample_snapshot,note,recorded_at,recorded_by,users(full_name))').order('created_at',{ascending:false});if(config.activeSeasonId) q=q.eq('season_id',config.activeSeasonId);q=q.is('superseded_by',null);return q;};
     (function(){var acc=[];function page(from){return cqcQuery().range(from,from+999).then(function(r){if(r.error) return {data:acc,error:r.error};var batch=r.data||[];acc=acc.concat(batch);if(batch.length<1000) return {data:acc};return page(from+1000);});}return page(0);})().then(function(res){
+        if(stale) return;
         if(res.error){console.error('[DalOS] CQC load error:',res.error.message);setCqcLoad({state:'error',err:res.error.message||''});return;}
         var mapped=(res.data||[]).map(function(r){
           /* live match: report container present in this season's inspection container set */
@@ -10836,14 +10841,8 @@ function ClientQCMgmt(props){
               var sv=sr.sample_variety_text||(function(){var a=vn(sr.sample_variety_id);var b=vn(sr.sample_variety2_id);return b?a+' / '+b:a;})()||'';
               var pid2=r.product_id||'citrus';
               var secs2=(config.cqcDefectSections||{})[pid2]||[];
-              var majorTotal=0,minorTotal=0;
-              secs2.forEach(function(sec){
-                var secDbIds=(sec.items||[]).map(function(d){return d.dbId;});
-                var secSum=0;
-                (sr.cqc_sample_defect_readings||[]).forEach(function(dr){if(secDbIds.indexOf(dr.cqc_defect_id)>=0)secSum+=parseFloat(dr.value)||0;});
-                if(sec.section==='Major')majorTotal=secSum;
-                else if(sec.section==='Minor')minorTotal=secSum;
-              });
+              var sevT=cqcSevTotals(sr.cqc_sample_defect_readings,secs2);
+              var majorTotal=sevT.major,minorTotal=sevT.minor;
               return {id:sr.id,num:sr.sample_number,variety:sv,farm:sr.sample_farm||'',plot:sr.sample_plot||'',farm2:sr.sample_farm2||'',plot2:sr.sample_plot2||'',trace:sr.sample_trace_code||'',notes:sr.notes||'',score:sr.score||'',brix:sr.brix!=null?sr.brix:'',disputed:sr.disputed||false,disputeNote:sr.dispute_note||'',major:majorTotal,minor:minorTotal};
             }),
             /* Compute Minor/Major averages from sample rows */
@@ -10864,6 +10863,12 @@ function ClientQCMgmt(props){
                 });
                 result[sec.section]=Math.round(total/samples.length*100)/100;
               });
+              if(secs.length){
+                var mj=0,mn=0;
+                samples.forEach(function(sr){var t=cqcSevTotals(sr.cqc_sample_defect_readings,secs);mj+=t.major;mn+=t.minor;});
+                result.Major=Math.round(mj/samples.length*100)/100;
+                result.Minor=Math.round(mn/samples.length*100)/100;
+              }
               return result;
             })(),
             sampleAvgTotal:(function(){
@@ -10900,9 +10905,10 @@ function ClientQCMgmt(props){
         setReportsRaw(mapped); /* an empty season is a real answer, not 'still loading' */
         setCqcLoad({state:'ok',err:''});
       })
-      .catch(function(e){console.error('[DalOS] CQC load failed:',e);setCqcLoad({state:'error',err:(e&&e.message)||''});});
-    }).catch(function(e){console.error('[DalOS] CQC container match load failed:',e);setCqcLoad({state:'error',err:(e&&e.message)||''});}); /* end fetchSeasonInspectionContainers().then */
-  },[config.activeSeasonId,reloadTick]);
+      .catch(function(e){if(stale) return;console.error('[DalOS] CQC load failed:',e);setCqcLoad({state:'error',err:(e&&e.message)||''});});
+    }).catch(function(e){if(stale) return;console.error('[DalOS] CQC container match load failed:',e);setCqcLoad({state:'error',err:(e&&e.message)||''});}); /* end fetchSeasonInspectionContainers().then */
+    return function(){stale=true;};
+  },[config.activeSeasonId,!!(config&&config._loaded),reloadTick]);
   var sSel=useState(null); var selRep=sSel[0]; var setSelRep=sSel[1];
   useEscClose(!!selRep,function(){setSelRep(null);});
   useFormRoundTrip(!!showNew,'cqc:list');
@@ -10912,6 +10918,8 @@ function ClientQCMgmt(props){
   var sInspPopup=useState(null); var inspPopup=sInspPopup[0]; var setInspPopup=sInspPopup[1];
   var cqcCmpCache=React.useRef({});
 
+  /* changes when the reloaded report brings its full inspection list, so the panel is rebuilt right after a save */
+  var selInspKey=(function(){var x=selRep?reports.find(function(y){return y.id===selRep;}):null;return x?cqcInspIds(x.cqcExtraFields,x.batchId).join('|'):'';})();
   /* Pool Critical/Major/Minor % across ALL matched inspection sessions when panel opens.
      Multi-session: cqc_extra_fields.inspection_ids holds every matched session; fall back
      to the single inspection_id. Averages over the combined sample count (sample-weighted).
@@ -10920,55 +10928,17 @@ function ClientQCMgmt(props){
     if(!selRep){setMatchedCmp(null);return;}
     var r=reports.find(function(x){return x.id===selRep;});
     if(!r){setMatchedCmp(null);return;}
-    var ids=(r.cqcExtraFields&&Array.isArray(r.cqcExtraFields.inspection_ids)&&r.cqcExtraFields.inspection_ids.length>0)
-              ? r.cqcExtraFields.inspection_ids.slice()
-              : (r.batchId?[r.batchId]:[]);
+    var ids=cqcInspIds(r.cqcExtraFields,r.batchId);
     if(ids.length===0){setMatchedCmp(null);return;}
     var cacheKey=ids.join('|');
     if(cqcCmpCache.current[cacheKey]){setMatchedCmp(cqcCmpCache.current[cacheKey]);return;}
     setMatchedCmp({loading:true,multi:ids.length>1,sessions:ids.map(function(id){return {id:id,samples:null};}),defects:null,ourTotal:null,pooledSamples:null});
-    supabase.from('sample_rows').select('id,inspection_id').in('inspection_id',ids)
-      .then(function(sr){
-        if(!sr.data||sr.data.length===0){
-          var empty={loading:false,multi:ids.length>1,sessions:ids.map(function(id){return {id:id,samples:0};}),defects:null,ourTotal:null,pooledSamples:0};
-          cqcCmpCache.current[cacheKey]=empty; setMatchedCmp(empty); return;
-        }
-        var rowIds=sr.data.map(function(x){return x.id;});
-        var per={}; ids.forEach(function(id){per[id]=0;});
-        sr.data.forEach(function(x){ if(per[x.inspection_id]!==undefined) per[x.inspection_id]++; });
-        var sampleCount=sr.data.length;
-        supabase.from('sample_defect_readings').select('value,defects(key,name_en,severity)').in('sample_row_id',rowIds)
-          .then(function(dr){
-            var totals={Critical:0,Major:0,Minor:0};
-            var perDefect={};
-            (dr.data||[]).forEach(function(x){
-              var sev=x.defects&&x.defects.severity;
-              var key=x.defects&&x.defects.key;
-              var name=x.defects&&x.defects.name_en;
-              var val=parseFloat(x.value)||0;
-              if(sev&&totals[sev]!==undefined) totals[sev]+=val;
-              if(sev&&key&&val>0){
-                if(!perDefect[key]) perDefect[key]={name:name||key,severity:sev,total:0};
-                perDefect[key].total+=val;
-              }
-            });
-            var defects={Critical:Math.round(totals.Critical/sampleCount*100)/100,Major:Math.round(totals.Major/sampleCount*100)/100,Minor:Math.round(totals.Minor/sampleCount*100)/100};
-            /* Build top defects per severity (top 4, sorted desc) */
-            var topDefects={Critical:[],Major:[],Minor:[]};
-            Object.keys(perDefect).forEach(function(k){
-              var d=perDefect[k];
-              var pct=Math.round(d.total/sampleCount*100)/100;
-              if(pct>0&&topDefects[d.severity]) topDefects[d.severity].push({key:k,name:d.name,pct:pct});
-            });
-            ['Critical','Major','Minor'].forEach(function(s){
-              topDefects[s].sort(function(a,b){return b.pct-a.pct;});
-              topDefects[s]=topDefects[s].slice(0,4);
-            });
-            var result={loading:false,multi:ids.length>1,sessions:ids.map(function(id){return {id:id,samples:per[id]||0};}),defects:defects,topDefects:topDefects,ourTotal:Math.round((defects.Critical+defects.Major+defects.Minor)*100)/100,pooledSamples:sampleCount};
-            cqcCmpCache.current[cacheKey]=result; setMatchedCmp(result);
-          });
-      });
-  },[selRep]);
+    var gone=false;
+    cqcPoolInspections(ids).then(function(res){
+      cqcCmpCache.current[cacheKey]=res; if(!gone) setMatchedCmp(res);
+    }).catch(function(err){console.error('[DalOS] CQC comparison load failed:',err);if(!gone) setMatchedCmp(null);});
+    return function(){gone=true;};
+  },[selRep,selInspKey]);
 
   /* ── FORM STATE (mirrors Client QC Input Sheet exactly) ── */
   var sC=useState(''); var fContainer=sC[0]; var setContainer=sC[1];
@@ -11425,7 +11395,7 @@ function ClientQCMgmt(props){
     if(!val){setInspLookupResults([]);setInspLookupDone(false);return;}
     setInspLookupLoading(true);
     var q=supabase.from('inspections')
-      .select('id,date,packhouse_id,farm_id,farm2_id,plot,plot2,variety_id,variety2_id,variety_type,trace_code,trace_codes,ggn,wax,lot_number,container_number,status,season_id,country_id,class_id')
+      .select('id,date,packhouse_id,farm_id,farm2_id,farm3_id,farm4_id,additional_farms,plot,plot2,plot3,plot4,variety_id,variety2_id,variety_type,trace_code,trace_codes,ggn,wax,lot_number,container_number,status,season_id,country_id,class_id')
       .ilike('container_number',val)
       .eq('product_id',selCqcProd||'grapes')
       .order('date',{ascending:false})
@@ -11459,23 +11429,15 @@ function ClientQCMgmt(props){
   function applyInspectionPrefill(selectedIds,allResults){
     var selected=allResults.filter(function(r){return selectedIds.indexOf(r.id)>=0;});
     if(selected.length===0) return;
-    var phSeen={}, farmSeen={}, varSeen={}, tcSeen={};
-    var phList=[], farmList=[], varList=[], tcList=[];
+    var phSeen={}, varSeen={}, tcSeen={};
+    var farmList=cqcFarmPlots(selected,function(id){return (config.farmsIdToName&&config.farmsIdToName[id])||id;}); /* every plot, not one per farm */
+    var phList=[], varList=[], tcList=[];
     selected.forEach(function(r){
       /* Packhouse - store name for dropdown */
       if(r.packhouse_id&&!phSeen[r.packhouse_id]){
         phSeen[r.packhouse_id]=true;
         var phObj=config.packhouses&&config.packhouses.find(function(p){return p.id===r.packhouse_id;});
         phList.push(phObj?phObj.name:r.packhouse_id);
-      }
-      /* Farms + plots */
-      if(r.farm_id&&!farmSeen[r.farm_id]){
-        farmSeen[r.farm_id]=true;
-        farmList.push({name:(config.farmsIdToName&&config.farmsIdToName[r.farm_id])||r.farm_id,plot:r.plot||''});
-      }
-      if(r.farm2_id&&!farmSeen[r.farm2_id]){
-        farmSeen[r.farm2_id]=true;
-        farmList.push({name:(config.farmsIdToName&&config.farmsIdToName[r.farm2_id])||r.farm2_id,plot:r.plot2||''});
       }
       /* Varieties - store IDs for reliable category lookup */
       if(r.variety_id){
@@ -11520,7 +11482,7 @@ function ClientQCMgmt(props){
     if(farmList.length>0){
       setFarm1(farmList[0].name);setPlot1(farmList[0].plot||'');
       if(farmList.length>1){setFarm2(farmList[1].name);setPlot2(farmList[1].plot||'');}
-      if(farmList.length>2) setFarmsExtra(farmList.slice(2).map(function(f){return {farm:f.name,plot:f.plot||''};}));
+      setFarmsExtra(farmList.slice(2).map(function(f){return {farm:f.name,plot:f.plot||''};}));
     }
     /* Apply trace codes - first code into fTrace (primary field), rest into fTraceCodes[] */
     if(tcList.length>0){
@@ -11537,7 +11499,7 @@ function ClientQCMgmt(props){
         var vObj=allVars.find(function(v){return v.id===vid;});
         return (vObj&&vObj.categoryId&&(config.categoriesIdToName||{})[vObj.categoryId])||'';
       }
-      /* Mango/Pom are single-variety only — never carry a mixed prefill for them */
+      /* Citrus/Mango/Pom are single-variety only — never carry a mixed prefill for them */
       var pfMixOk=(selCqcProd==='grapes');
       setVar(v0.var);setVarType(pfMixOk?(v0.type||'single'):'single');setVar2(pfMixOk?(v0.var2||''):'');
       /* Category 1 */
@@ -11553,6 +11515,12 @@ function ClientQCMgmt(props){
           return {type:pfMixOk?(ve.type||'single'):'single',cat:getCatName(ve.id),var:ve.var,cat2:pfMixOk?getCatName(ve.id2):'',var2:pfMixOk?(ve.var2||''):''};
         }));
       }
+    }
+    /* Lots - every distinct lot of the selected inspections (grapes has no Lot # field) */
+    if(selCqcProd!=='grapes'){
+      var lotList=[];
+      selected.forEach(function(r){var l=String(r.lot_number||'').trim();if(l&&lotList.indexOf(l)<0)lotList.push(l);});
+      if(lotList.length>0) setLot(lotList.join(', '));
     }
     /* Pack date from first inspection */
     if(selected[0].date&&!fPackDate) setPackDate(selected[0].date);
@@ -11747,12 +11715,7 @@ function ClientQCMgmt(props){
       carton_issue:fCartonIssue==='Yes',
       size_issue:fSizeIssue==='Yes', underweight_pct:fUnderweightPct?parseFloat(fUnderweightPct):null,
       total_defect:parseFloat(fTotalDef)||null,
-      gap_total:(function(){
-        var clientTotal=parseFloat(fTotalDef)||null;
-        var internalTotal=matchedBatch?matchedBatch.totalDefect:null;
-        if(clientTotal!==null&&internalTotal!==null) return Math.round((clientTotal-internalTotal)*100)/100;
-        return null;
-      })(),
+      gap_total:null, /* filled just before the write, from all linked inspections */
       pkg_comments:fPkgComments||null,
       foreign_present:fForeignPresent||null,
       general_comments:fGeneral||null,
@@ -11787,7 +11750,7 @@ function ClientQCMgmt(props){
       farm_2:fFarm2||null,
       plot_2:fPlot2||null,
       client_class:fClientCls||null,
-      cqc_extra_fields:(['grapes','mango','pomegranate'].indexOf(selCqcProd)>=0&&(fFarmsExtra.length||fPHExtra.length||fTraceCodes.length||fVarsExtra.length||fInspectionIds.length>1))?{
+      cqc_extra_fields:(cqcIsRich(selCqcProd)&&(fFarmsExtra.length||fPHExtra.length||fTraceCodes.length||fVarsExtra.length||fInspectionIds.length>1))?{
         extra_farms:fFarmsExtra.filter(function(f){return f.farm;}).map(function(f){return {farm:f.farm,plot:f.plot||''};}),
 
         extra_ph:fPHExtra.filter(function(p){return p.actual||p.cover;}),
@@ -11796,7 +11759,15 @@ function ClientQCMgmt(props){
         inspection_ids:fInspectionIds.length>0?fInspectionIds:undefined
       }:null
     };
-    supabase.auth.getUser().then(function(ur){
+    r.cqcExtraFields=dbRow.cqc_extra_fields||{}; r.batchId=dbRow.inspection_id;
+    var gapIds=cqcInspIds(dbRow.cqc_extra_fields,dbRow.inspection_id);
+    var gapClient=cqcSamples.length>0?cqcAvgTotalDefect:(parseFloat(fTotalDef)||null); /* average per sample, not the sum in total_defect */
+    (gapIds.length>0?cqcPoolInspections(gapIds):Promise.resolve(null)).then(function(pool){
+      dbRow.gap_total=cqcGap(gapClient,pool?pool.ourTotal:null);
+    },function(err){
+      console.warn('[DalOS] CQC gap not worked out:',(err&&err.message)||err);
+      delete dbRow.gap_total; /* never block a save on the gap; an edit keeps the stored one */
+    }).then(function(){return supabase.auth.getUser();}).then(function(ur){
       if(ur.data&&ur.data.user) dbRow.created_by=ur.data.user.id;
       /* Save into the season the user has OPEN (same rule as inspection saves) — not the global DB-active one. */
       dbRow.season_id=config.activeSeasonId||config.trueActiveSeasonId||null;
@@ -11867,9 +11838,10 @@ function ClientQCMgmt(props){
             }
             return s.sampleVariety;
           })();
-          var _effFarmObj=(_farmOpts2.find(function(f){return f.farm===s.sampleFarm;})||(_farmOpts2.length===1?_farmOpts2[0]:null));
-          var _effFarm=s.sampleFarm||(_farmOpts2.length===1?_farmOpts2[0].farm:'');
-          var _effPlot=s.samplePlot||(_effFarmObj?_effFarmObj.plot:'');
+          var _farmNames2=cqcFarmNames(_farmOpts2);
+          var _effFarm=s.sampleFarm||(_farmNames2.length===1?_farmNames2[0]:'');
+          var _farmPlots2=_farmOpts2.filter(function(f){return f.farm===_effFarm&&f.plot;});
+          var _effPlot=s.samplePlot||(_farmPlots2.length===1?_farmPlots2[0].plot:''); /* several plots and none picked: leave blank, do not guess */
           var _effPH=s.samplePH||(_phOpts2.length===1?_phOpts2[0]:'');
           var _effTrace=s.sampleTraceCode||(function(){var tc=[fTrace].concat(fTraceCodes.map(function(t){return t.code;})).filter(Boolean);return tc.length===1?tc[0]:'';})();
           return {client_qc_report_id:reportId,sample_number:idx+1,sample_type:s.sampleType||'sample_readings',notes:s.notes||null,score:s.score||null,brix:s.brix?parseFloat(s.brix):null,brix_issue:s.brixIssue||false,avg_size:s.avgSize?parseFloat(s.avgSize):null,size_issue:s.sizeIssue||false,carton_issue:s.cartonIssue||false,sample_firmness:s.sampleFirmness?parseFloat(s.sampleFirmness):null,disputed:s.disputed||false,dispute_note:s.disputeNote||null,sample_variety_id:(function(){if(!_effVar)return null;var parts=_effVar.split(' / ');return (config.varietiesIdMap&&config.varietiesIdMap[parts[0].trim()])||null;})(),sample_variety2_id:(function(){if(!_effVar||_effVar.indexOf(' / ')<0)return null;var parts=_effVar.split(' / ');return (config.varietiesIdMap&&config.varietiesIdMap[parts[1].trim()])||null;})(),sample_variety_text:_effVar||null,sample_farm:_effFarm||null,sample_plot:_effPlot||null,sample_farm2:s.sampleFarm2||null,sample_plot2:s.samplePlot2||null,sample_ph:_effPH||null,sample_trace_code:_effTrace||null};
@@ -11943,8 +11915,8 @@ function ClientQCMgmt(props){
     };
 
     /* Products that get the grapes-style rich provenance header (container-match + packhouse/farm/plot + repeatable slots).
-       Mango & Pom reach grapes parity here; they stay lot+container (Lot # kept) and single-variety (no mixed toggle). Citrus stays flat. */
-    var richHeader=['grapes','mango','pomegranate'].indexOf(selCqcProd)>=0;
+       Citrus, Mango & Pom reach grapes parity here; they stay lot+container (Lot # kept) and single-variety (no mixed toggle). */
+    var richHeader=cqcIsRich(selCqcProd);
     var allowMixedVariety=(selCqcProd==='grapes');
 
     return ce('div',{style:{background:'var(--bg)',minHeight:'100vh'}},
@@ -12087,7 +12059,7 @@ function ClientQCMgmt(props){
         /* CONTAINER + MATCH */
         ce('div',{className:'card',style:{marginBottom:12}},
           ce('div',{className:'section-title'},ce('div',{className:'section-title-bar',style:{background:'#2b5c3f'}}),'Container & matching'),
-          ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10,marginBottom:inspLookupDone?10:0}},
+          ce('div',{className:'cqc-ids',style:{marginBottom:inspLookupDone?10:0}},
             ce('div',{className:'form-field'},
               ce('label',{className:'form-label'},'Container number'),
               ce('div',{style:{display:'flex',gap:6}},
@@ -12178,11 +12150,11 @@ function ClientQCMgmt(props){
             fi('Daltex class',fDaltexCls,setDaltexCls,(config.classes||[])),
             fi('Client class',fClientCls,setClientCls,null)
           ),
-          /* ── Rich provenance slots (grapes + mango + pom) ── */
-          richHeader&&ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:0,marginBottom:10,border:'1px solid var(--border)',borderRadius:10,overflow:'visible'}},
+          /* ── Rich provenance slots (grapes + citrus + mango + pom) ── */
+          richHeader&&ce('div',{className:'cqc-prov',style:{marginBottom:10,border:'1px solid var(--border)',borderRadius:10,overflow:'visible'}},
 
             /* ══ LEFT: PACKHOUSES ══ */
-            ce('div',{style:{background:'#f2f7f3',borderRight:'2px solid #b8d8bc',padding:'14px',borderRadius:'10px 0 0 10px'}},
+            ce('div',{className:'cqc-prov-l'},
               ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:10}},
                 ce('div',{style:{display:'flex',alignItems:'center',gap:8}},
                   ce('div',{style:{width:4,height:16,background:'var(--accent)',borderRadius:2,flexShrink:0}}),
@@ -12238,7 +12210,7 @@ function ClientQCMgmt(props){
             ),
 
             /* ══ RIGHT: VARIETY + FARM/PLOT ══ */
-            ce('div',{style:{background:'var(--bg)',padding:'14px',borderRadius:'0 10px 10px 0'}},
+            ce('div',{className:'cqc-prov-r'},
               /* ─ Varieties ─ */
               ce('div',{style:{marginBottom:10}},
                 ce('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:8}},
@@ -12397,7 +12369,7 @@ function ClientQCMgmt(props){
                   ce('button',{className:'btn btn-secondary btn-sm',style:{fontSize:11},onClick:addFarmExtra},'+ Farm')
                 ),
                 /* Farm 1 + 2 always visible */
-                ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:6}},
+                ce('div',{className:'cqc-prov-farms'},
                   ce('div',{className:'form-field',style:{marginBottom:0}},
                     ce('label',{className:'form-label',style:{fontSize:10}},'Farm 1'),
                     ce('div',{style:{display:'grid',gridTemplateColumns:'1fr auto',gap:4}},
@@ -12744,7 +12716,7 @@ function ClientQCMgmt(props){
                     var varOpts=[];if(fVar)varOpts.push(fVarType==='mixed'&&fVar2?fVar+' / '+fVar2:fVar);fVarsExtra.forEach(function(ve){if(ve.var)varOpts.push(ve.type==='mixed'&&ve.var2?ve.var+' / '+ve.var2:ve.var);});
                     var farmOpts=[];if(fFarm1)farmOpts.push({farm:fFarm1,plot:fPlot1});if(fFarm2)farmOpts.push({farm:fFarm2,plot:fPlot2});fFarmsExtra.forEach(function(fe){if(fe.farm)farmOpts.push({farm:fe.farm,plot:fe.plot||''});});
                     var phOpts=[];if(fPH)phOpts.push(fPH);fPHExtra.forEach(function(pe){if(pe.actual)phOpts.push(pe.actual);});
-                    var selFarmName=farmOpts.length===1?farmOpts[0].farm:sample.sampleFarm;
+                    var selFarmName=cqcFarmNames(farmOpts).length===1?farmOpts[0].farm:sample.sampleFarm;
                     var farmMatches=selFarmName?farmOpts.filter(function(f){return f.farm===selFarmName;}):[];
                     var plots=farmMatches.map(function(f){return f.plot||'';}).filter(Boolean);
                     var isMixedSample=sample.sampleVariety&&sample.sampleVariety.indexOf(' / ')>=0;
@@ -12849,7 +12821,7 @@ function ClientQCMgmt(props){
                       ),
                       /* Farm 1 — red tint if mixed */
                       farmOpts.length>0&&ce('td',{style:Object.assign({},tdMeta,isMixedSample?{borderLeft:'2px solid #d07000'}:{})},
-                        farmOpts.length===1
+                        cqcFarmNames(farmOpts).length===1
                           ?ce('span',{style:{padding:'3px 4px',fontSize:11,display:'block',whiteSpace:'nowrap'}},farmOpts[0].farm)
                           :ce('select',{style:selSt,value:sample.sampleFarm||'',onChange:function(idx,fo){return function(e){
                             var sel=e.target.value;updateCqcSampleField(idx,'sampleFarm',sel);
@@ -12857,7 +12829,7 @@ function ClientQCMgmt(props){
                             if(m.length===1&&m[0].plot)updateCqcSampleField(idx,'samplePlot',m[0].plot);else updateCqcSampleField(idx,'samplePlot','');
                           };}(si,farmOpts)},
                             ce('option',{value:''},'—'),
-                            farmOpts.map(function(f,fi){return ce('option',{key:f.farm+fi,value:f.farm},f.farm);})
+                            cqcFarmNames(farmOpts).map(function(f){return ce('option',{key:f,value:f},f);})
                           )
                       ),
                       /* Plot 1 — red tint if mixed */
@@ -12871,7 +12843,7 @@ function ClientQCMgmt(props){
                       ),
                       /* Farm 2 — blue tint */
                       hasMixed&&farmOpts.length>0&&ce('td',{style:Object.assign({},tdMeta,{borderLeft:'2px solid #2848b5'})},
-                        farmOpts.length===1
+                        cqcFarmNames(farmOpts).length===1
                           ?ce('span',{style:{padding:'3px 4px',fontSize:11,display:'block',whiteSpace:'nowrap'}},farmOpts[0].farm)
                           :ce('select',{style:selSt,value:sample.sampleFarm2||'',onChange:function(idx,fo){return function(e){
                             var sel=e.target.value;updateCqcSampleField(idx,'sampleFarm2',sel);
@@ -12879,13 +12851,13 @@ function ClientQCMgmt(props){
                             if(m.length===1&&m[0].plot)updateCqcSampleField(idx,'samplePlot2',m[0].plot);else updateCqcSampleField(idx,'samplePlot2','');
                           };}(si,farmOpts)},
                             ce('option',{value:''},'—'),
-                            farmOpts.map(function(f,fi){return ce('option',{key:f.farm+fi,value:f.farm},f.farm);})
+                            cqcFarmNames(farmOpts).map(function(f){return ce('option',{key:f,value:f},f);})
                           )
                       ),
                       /* Plot 2 — blue tint */
                       hasMixed&&farmOpts.length>0&&ce('td',{style:tdMeta},
                         (function(){
-                          var selFarm2=farmOpts.length===1?farmOpts[0].farm:sample.sampleFarm2;
+                          var selFarm2=cqcFarmNames(farmOpts).length===1?farmOpts[0].farm:sample.sampleFarm2;
                           var m2=selFarm2?farmOpts.filter(function(f){return f.farm===selFarm2;}):[];
                           var plots2=m2.map(function(f){return f.plot||'';}).filter(Boolean);
                           if(!plots2.length) return ce('span',{style:{padding:'3px 4px',fontSize:11,color:'var(--text3)',display:'block'}},'—');
@@ -13188,7 +13160,7 @@ function ClientQCMgmt(props){
                         ),
                         farmOpts.length>0&&ce('div',{className:'form-field',style:{marginBottom:0}},
                           ce('label',{className:'form-label'},'Farm'),
-                          farmOpts.length===1
+                          cqcFarmNames(farmOpts).length===1
                             ?ce('div',{style:{padding:'5px 8px',background:'var(--bg2)',border:'1px solid var(--border)',borderRadius:6,fontSize:12,fontWeight:500,color:'var(--text)'}},farmOpts[0].farm)
                             :ce('select',{className:'form-select',value:sample.sampleFarm||'',onChange:function(idx,fo){return function(e){
                               var sel=e.target.value;
@@ -13198,11 +13170,11 @@ function ClientQCMgmt(props){
                               else updateCqcSampleField(idx,'samplePlot','');
                             };}(si,farmOpts)},
                               ce('option',{value:''},'— Pick —'),
-                              farmOpts.map(function(f,fi){return ce('option',{key:f.farm+fi,value:f.farm},f.farm);})
+                              cqcFarmNames(farmOpts).map(function(f){return ce('option',{key:f,value:f},f);})
                             )
                         ),
                         (function(){
-                          var selFarmName=farmOpts.length===1?farmOpts[0].farm:sample.sampleFarm;
+                          var selFarmName=cqcFarmNames(farmOpts).length===1?farmOpts[0].farm:sample.sampleFarm;
                           var matches=selFarmName?farmOpts.filter(function(f){return f.farm===selFarmName;}):[];
                           var plots=matches.map(function(f){return f.plot||'';}).filter(Boolean);
                           if(!plots.length) return null;
@@ -13285,7 +13257,7 @@ function ClientQCMgmt(props){
           /* Claim section */
           ce('div',{style:{borderTop:'1px solid var(--border)',marginTop:10,paddingTop:14}},
             ce('div',{style:{fontWeight:600,fontSize:12,color:'var(--text2)',marginBottom:10,textTransform:'uppercase',letterSpacing:'.06em'}},'Claim'),
-            ce('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,alignItems:'start'}},
+            ce('div',{className:'cqc-claim'},
               ce('div',{className:'form-field'},
                 ce('label',{className:'form-label'},'Claimed value'),
                 ce('div',{className:'currency-wrap'},
@@ -13509,7 +13481,7 @@ function ClientQCMgmt(props){
           else if(col==='packDate') v=(a.packDate||'').localeCompare(b.packDate||'');
           else if(col==='client') v=((a.subClient||a.client)||'').localeCompare((b.subClient||b.client)||'');
           else if(col==='created') v=(a.savedAt||'').localeCompare(b.savedAt||'');
-          else v=(a.totalDefect||0)-(b.totalDefect||0);
+          else v=(cqcClientPct(a)||0)-(cqcClientPct(b)||0); /* the % shown, not the sum of the samples */
           return dir==='desc'?-v:v;
         });
         function sortBtn(col,label){
@@ -13984,7 +13956,7 @@ function ClientQCMgmt(props){
                 ),
                 ce('div',{style:{background:'var(--card)',border:'1px solid var(--border)',borderRadius:'var(--r2)',padding:'12px 14px'}},
                   ce('div',{style:{fontSize:11,fontWeight:500,color:'var(--text3)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:10}},'Product info'),
-                  [['Crop',selProdObj.name],['Daltex class',r.daltexClass],['Client class',r.clientClass],['Packhouse',r.packhouse],['Farm 1',r.farm1||r.farm],['Farm 2',r.farm2]].map(function(item){
+                  [['Crop',selProdObj.name],['Daltex class',r.daltexClass],['Client class',r.clientClass],['Packhouse',r.packhouse]].concat(cqcFarmRows(r)).map(function(item){
                     return ce('div',{key:item[0],style:{display:'flex',justifyContent:'space-between',padding:'5px 0',borderBottom:'0.5px solid var(--border)'}},
                       ce('span',{style:{fontSize:12,color:'var(--text3)'}},item[0]),
                       ce('span',{style:{fontSize:12,fontWeight:500}},item[1]||'—')
@@ -14095,7 +14067,7 @@ function ClientQCMgmt(props){
               ),
               matchedCmp&&(function(){
                 var cmp=matchedCmp, ld=cmp.loading, d=cmp.defects;
-                var clientTotal=(r.totalDefect||r.totalDefect===0)?r.totalDefect:null;
+                var clientTotal=cqcClientPct(r);
                 var ourTotal=(!ld&&cmp.ourTotal!=null)?cmp.ourTotal:null;
                 var gap=(ourTotal!=null&&clientTotal!=null)?Math.round((clientTotal-ourTotal)*10)/10:null;
                 function sev(label,key,bdr,bg,tx,barc){
@@ -14275,7 +14247,7 @@ function ClientQCMgmt(props){
                 /* Client vs our inspection */
                 matchedCmp&&(function(){
                   var cmp=matchedCmp, ld=cmp.loading, d=cmp.defects;
-                  var clientTotal=(r.totalDefect||r.totalDefect===0)?r.totalDefect:null;
+                  var clientTotal=cqcClientPct(r);
                   var ourTotal=(!ld&&cmp.ourTotal!=null)?cmp.ourTotal:null;
                   var gap=(ourTotal!=null&&clientTotal!=null)?Math.round((clientTotal-ourTotal)*10)/10:null;
                   function sev(label,key,bdr,bg,tx,barc){
@@ -14552,14 +14524,8 @@ function loadCqcPreview(id,setPopup,config,_attempt){
               var sv=sr.sample_variety_text||(function(){var a=vn(sr.sample_variety_id);var b=vn(sr.sample_variety2_id);return b?a+' / '+b:a;})()||'';
               var pid2=r.product_id||'citrus';
               var secs2=(config.cqcDefectSections||{})[pid2]||[];
-              var majorTotal=0,minorTotal=0;
-              secs2.forEach(function(sec){
-                var secDbIds=(sec.items||[]).map(function(d){return d.dbId;});
-                var secSum=0;
-                (sr.cqc_sample_defect_readings||[]).forEach(function(dr){if(secDbIds.indexOf(dr.cqc_defect_id)>=0)secSum+=parseFloat(dr.value)||0;});
-                if(sec.section==='Major')majorTotal=secSum;
-                else if(sec.section==='Minor')minorTotal=secSum;
-              });
+              var sevT=cqcSevTotals(sr.cqc_sample_defect_readings,secs2);
+              var majorTotal=sevT.major,minorTotal=sevT.minor;
               return {id:sr.id,num:sr.sample_number,variety:sv,farm:sr.sample_farm||'',plot:sr.sample_plot||'',farm2:sr.sample_farm2||'',plot2:sr.sample_plot2||'',trace:sr.sample_trace_code||'',notes:sr.notes||'',score:sr.score||'',brix:sr.brix!=null?sr.brix:'',disputed:sr.disputed||false,disputeNote:sr.dispute_note||'',major:majorTotal,minor:minorTotal};
             }),
             /* Compute Minor/Major averages from sample rows */
@@ -14580,6 +14546,12 @@ function loadCqcPreview(id,setPopup,config,_attempt){
                 });
                 result[sec.section]=Math.round(total/samples.length*100)/100;
               });
+              if(secs.length){
+                var mj=0,mn=0;
+                samples.forEach(function(sr){var t=cqcSevTotals(sr.cqc_sample_defect_readings,secs);mj+=t.major;mn+=t.minor;});
+                result.Major=Math.round(mj/samples.length*100)/100;
+                result.Minor=Math.round(mn/samples.length*100)/100;
+              }
               return result;
             })(),
             sampleAvgTotal:(function(){
@@ -14628,6 +14600,91 @@ function loadCqcPreview(id,setPopup,config,_attempt){
       finish(Object.assign({},config,{cqcDefectSections:resolvedMap}));
     }).catch(function(){setPopup(null);});
   }).catch(function(){setPopup(null);});
+}
+/* Crops that get the grapes-style Client QC form (container match, packhouse/farm/plot slots, extra trace codes). */
+function cqcIsRich(pid){return ['grapes','citrus','mango','pomegranate'].indexOf(pid)>=0;}
+/* Major / Minor % of one sample's readings, by each defect's own severity (Critical counts as Major, as in the form).
+   Only grapes has sections actually named Major and Minor, so never go by section name. */
+/* Inspections linked to a CQC report: every session in cqc_extra_fields, else the single inspection_id */
+function cqcInspIds(extra,single){
+  var l=extra&&Array.isArray(extra.inspection_ids)?extra.inspection_ids:[];
+  return l.length>0?l.slice():(single?[single]:[]);
+}
+/* Our own defect % over all samples of these inspections. Used by the comparison panel and by the saved gap, so both agree. */
+function cqcPoolInspections(ids){
+  return supabase.from('sample_rows').select('id,inspection_id').in('inspection_id',ids)
+    .then(function(sr){
+      if(sr.error) throw new Error(sr.error.message);
+      if(!sr.data||sr.data.length===0){
+        return {loading:false,multi:ids.length>1,sessions:ids.map(function(id){return {id:id,samples:0};}),defects:null,ourTotal:null,pooledSamples:0};
+      }
+      var rowIds=sr.data.map(function(x){return x.id;});
+      var per={}; ids.forEach(function(id){per[id]=0;});
+      sr.data.forEach(function(x){ if(per[x.inspection_id]!==undefined) per[x.inspection_id]++; });
+      var sampleCount=sr.data.length;
+      return supabase.from('sample_defect_readings').select('value,defects(key,name_en,severity)').in('sample_row_id',rowIds)
+        .then(function(dr){
+          if(dr.error) throw new Error(dr.error.message);
+          var totals={Critical:0,Major:0,Minor:0};
+          var perDefect={};
+          (dr.data||[]).forEach(function(x){
+            var sev=x.defects&&x.defects.severity;
+            var key=x.defects&&x.defects.key;
+            var name=x.defects&&x.defects.name_en;
+            var val=parseFloat(x.value)||0;
+            if(sev&&totals[sev]!==undefined) totals[sev]+=val;
+            if(sev&&key&&val>0){
+              if(!perDefect[key]) perDefect[key]={name:name||key,severity:sev,total:0};
+              perDefect[key].total+=val;
+            }
+          });
+          var defects={Critical:Math.round(totals.Critical/sampleCount*100)/100,Major:Math.round(totals.Major/sampleCount*100)/100,Minor:Math.round(totals.Minor/sampleCount*100)/100};
+          /* Build top defects per severity (top 4, sorted desc) */
+          var topDefects={Critical:[],Major:[],Minor:[]};
+          Object.keys(perDefect).forEach(function(k){
+            var d=perDefect[k];
+            var pct=Math.round(d.total/sampleCount*100)/100;
+            if(pct>0&&topDefects[d.severity]) topDefects[d.severity].push({key:k,name:d.name,pct:pct});
+          });
+          ['Critical','Major','Minor'].forEach(function(s){
+            topDefects[s].sort(function(a,b){return b.pct-a.pct;});
+            topDefects[s]=topDefects[s].slice(0,4);
+          });
+          return {loading:false,multi:ids.length>1,sessions:ids.map(function(id){return {id:id,samples:per[id]||0};}),defects:defects,topDefects:topDefects,ourTotal:Math.round((defects.Critical+defects.Major+defects.Minor)*100)/100,pooledSamples:sampleCount};
+        });
+    });
+}
+/* Client % minus our %, or null when either is missing */
+function cqcGap(client,ours){return client==null||ours==null?null:Math.round((client-ours)*100)/100;}
+/* Client defect % of a report: average per sample (what the tiles show). total_defect holds the SUM of the samples. */
+function cqcClientPct(r){return r.sampleAvgTotal!=null?r.sampleAvgTotal:((r.totalDefect||r.totalDefect===0)?r.totalDefect:null);}
+/* Distinct farm names of a farm/plot list - one farm can be listed several times, once per plot */
+function cqcFarmNames(opts){var o=[];(opts||[]).forEach(function(f){if(f.farm&&o.indexOf(f.farm)<0)o.push(f.farm);});return o;}
+/* Every farm + plot pair of the selected inspections, in order. A farm with no plot is kept only if none of its plots is known. */
+function cqcFarmPlots(rows,nameOf){
+  var all=[],seen={},hasPlot={};
+  function add(id,plot){if(!id)return;var p=String(plot||'').trim(),k=id+'|'+p.toUpperCase();if(p)hasPlot[id]=true;if(seen[k])return;seen[k]=true;all.push({id:id,name:nameOf(id),plot:p});}
+  (rows||[]).forEach(function(r){
+    add(r.farm_id,r.plot);add(r.farm2_id,r.plot2);add(r.farm3_id,r.plot3);add(r.farm4_id,r.plot4);
+    (Array.isArray(r.additional_farms)?r.additional_farms:[]).forEach(function(a){if(a)add(a.farm_id,a.plot);});
+  });
+  return all.filter(function(f){return f.plot||!hasPlot[f.id];}).map(function(f){return {name:f.name,plot:f.plot};});
+}
+/* Farm rows of the detail panel, plot included */
+function cqcFarmRows(r){
+  function t(f,p){return f?f+(p?' \u00b7 '+p:''):'';}
+  var ex=((r.cqcExtraFields||{}).extra_farms||[]).map(function(f){return typeof f==='string'?{farm:f}:(f||{});}).filter(function(f){return f.farm;});
+  return [['Farm 1',t(r.farm1||r.farm,r.plot1)],['Farm 2',t(r.farm2,r.plot2)]].concat(ex.map(function(f,i){return ['Farm '+(i+3),t(f.farm,f.plot)];}));
+}
+function cqcSevTotals(readings,secs){
+  var sevById={},t={major:0,minor:0};
+  (secs||[]).forEach(function(sec){(sec.items||[]).forEach(function(d){if(d.dbId!=null)sevById[d.dbId]=d.sev||sec.section;});});
+  (readings||[]).forEach(function(dr){
+    var sv=sevById[dr.cqc_defect_id],v=parseFloat(dr.value)||0;
+    if(sv==='Major'||sv==='Critical')t.major+=v;
+    else if(sv==='Minor')t.minor+=v;
+  });
+  return t;
 }
 function InspPreviewModal(props){
   var pp=props.popup; var onClose=props.onClose;
@@ -14786,7 +14843,7 @@ function CqcPreviewModal(props){
                 ),
                 ce('div',{style:{background:'var(--card)',border:'1px solid var(--border)',borderRadius:'var(--r2)',padding:'12px 14px'}},
                   ce('div',{style:{fontSize:11,fontWeight:500,color:'var(--text3)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:10}},'Product info'),
-                  [['Crop',cropName],['Daltex class',r.daltexClass],['Client class',r.clientClass],['Packhouse',r.packhouse],['Farm 1',r.farm1||r.farm],['Farm 2',r.farm2]].map(function(item){
+                  [['Crop',cropName],['Daltex class',r.daltexClass],['Client class',r.clientClass],['Packhouse',r.packhouse]].concat(cqcFarmRows(r)).map(function(item){
                     return ce('div',{key:item[0],style:{display:'flex',justifyContent:'space-between',padding:'5px 0',borderBottom:'0.5px solid var(--border)'}},
                       ce('span',{style:{fontSize:12,color:'var(--text3)'}},item[0]),
                       ce('span',{style:{fontSize:12,fontWeight:500}},item[1]||'—')
