@@ -688,6 +688,9 @@ function InspectionForm(props){
   var sRejVal=useState(function(){return vrOn()?window.VisionReject.emptyValue():null;}); var rejVal=sRejVal[0]; var setRejVal=sRejVal[1];
   var sRejAsk=useState(false); var rejAsk=sRejAsk[0]; var setRejAsk=sRejAsk[1];
   var rejConfirmedRef=React.useRef(false); var rejPendingRef=React.useRef(null);
+  /* locked decision (in review, or final): the form always holds the saved one, whatever a draft or an old page says */
+  var lockDec=vrOn()&&batch?window.VisionReject.lockedDecision(batch):null;
+  React.useEffect(function(){if(lockDec&&decision!==lockDec)setDecision(lockDec);},[lockDec,decision]);
   /* A board decision (SA / SR) and a pending escalation survive an inspector edit — only an A or R
      the inspector picks changes the status (was: anything but R saved as 'Accepted'). */
   function decisionStatus(){if(still&&!decision)return 'Pending';if(decision==='SA')return 'Special Accept';if(decision==='SR')return 'Special Reject';if(decision==='R'&&batch&&batch.status==='Escalated')return 'Escalated';return decision==='R'?'Rejected':'Accepted';}
@@ -935,6 +938,8 @@ function InspectionForm(props){
   var sGrpMoveSearch=useState(''); var grpMoveSearch=sGrpMoveSearch[0]; var setGrpMoveSearch=sGrpMoveSearch[1];
   /* Grapes session ID — stable for lifetime of this form instance */
   var sGrpSession=useState(null);
+  /* a rejected lot number used again: same goods or different goods? (rejection.js) */
+  var rep=vrOn()&&window.VisionReject.useRepeat?window.VisionReject.useRepeat({cropId:cropId,packhouseId:packhouse&&packhouse.id,seasonId:config.activeSeasonId,lot:lot,traces:traceCodes,inspId:batch?batch.id:(sGrpSession[0]||null),onDirty:function(){setIsDirty(true);}}):null;
   var grpSessionId=(function(){
     if(sGrpSession[0]) return sGrpSession[0]; /* locked session id — all crops */
     if(batch&&batch.id) return batch.id; /* editing an existing inspection (any crop) — use its id (needed for citrus pallet move) */
@@ -1110,6 +1115,7 @@ function InspectionForm(props){
     if(ldBlock()) return;
     var errs=[];
     if(cropId!=='grapes'&&!lot.trim()) errs.push('LOT No');
+    if(rep) rep.problems().forEach(function(e){errs.push(e);});
     if(cropId==='grapes'){
       var missingLabels=pallets.filter(function(p){return !(p.palletLabel||'').trim();});
       if(missingLabels.length>0) errs.push('Pallet label required for all pallets (e.g. P-4471)');
@@ -1162,7 +1168,7 @@ function InspectionForm(props){
       try {
         var fieldKeyMap={'Line clearance \u2014 mark every item Compliant or Non-Compliant':'clearance','LOT No':'lot','Variety':'variety','Decision \u2014 tick Still sampling, or choose Accept or Reject':'decision','Pallet label required for all pallets (e.g. P-4471)':'__pallet__','All trace codes must be assigned V1, V2 or Both in a mixed variety session':'traceCodes'};
         var isDupErr=errs[0].indexOf('Duplicate pallet number')===0;
-        var firstKey=isDupErr?'__dup__':(errs[0].indexOf('Rejection')===0?'rejection':(fieldKeyMap[errs[0]]||''));
+        var firstKey=isDupErr?'__dup__':(errs[0].indexOf('Rejection')===0?'rejection':errs[0].indexOf(' was rejected before ')>0?'repeat':(fieldKeyMap[errs[0]]||''));
         if(firstKey){
           var el=null;
           if(firstKey==='__dup__'){
@@ -1264,7 +1270,11 @@ function InspectionForm(props){
         setIsSaving(false);
         return;
       }
-      _doSave(newBatch);
+      /* rejected lot number used again: the answer goes first, so an accepted result can never slip past the reviewers */
+      if(rep) rep.before().then(function(stop){if(!stop){_doSave(newBatch);return;}
+        setSavePending(false);setSaveFailed(null);setSaveStatus('error');setSaveErrMsg(stop);setIsSaving(false);
+        try{var el=document.querySelector('[data-field="repeat"]');if(el)el.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}});
+      else _doSave(newBatch);
     });
   }
   function _doSave(newBatch){
@@ -1333,6 +1343,7 @@ function InspectionForm(props){
       if(isEdit||cropId==='grapes'){if(newBatch.decision)decSavedRef.current=true;else if(isEdit)stillSavedRef.current=true;setStillPrev(!newBatch.decision);}
       setIsDirty(false); /* stop autosave from re-creating the draft after cleanup */
       /* Rejection flow: record reason + evidence for the saved R inspection (never undoes the save) */
+      try{if(rep)rep.saved(newBatch.decision);}catch(e){}
       try{var _rp=rejPendingRef.current;rejPendingRef.current=null;var _rid=realId||(batch&&batch.id);
         if(_rp&&_rid&&vrOn()) window.VisionReject.submitAfterSave(_rid,_rp).then(function(res){if(res&&!res.error)setRejVal(window.VisionReject.emptyValue());});}catch(e){console.warn('[Reject] submit hook',e);}
       /* Broadcast to other tabs so their listing refreshes automatically */
@@ -2411,6 +2422,7 @@ function InspectionForm(props){
                 ce('div',{style:{padding:'8px 10px',border:'1px solid '+(isEdit?'var(--green-border)':'#e8c97a'),borderRadius:6,background:isEdit?'var(--green-bg)':'#fff8e1',fontFamily:'var(--font-mono)',fontSize:13,fontWeight:600,color:isEdit?'var(--green)':'#8a6a1a',letterSpacing:'.02em'}},isEdit?grpSessionId:('Draft · GR-'+new Date().getFullYear()+'-???'))
               )
             :ce('div',{className:'form-field','data-field':'lot'},ce('label',{className:'form-label'},'LOT No'),ce('input',{className:'form-input',value:lot,onChange:function(e){setLot(e.target.value);},onBlur:function(e){prefillFromLot(e.target.value);},placeholder:'e.g. 809'})),
+            rep&&rep.box(validErrs.length>0),
             ce('div',{className:'form-field'},
               ce('label',{className:'form-label',style:{display:'flex',alignItems:'center',justifyContent:'space-between'}},
                 ce('span',null,'Container No',ce('span',{style:{fontWeight:400,color:'var(--text3)'}},cropId==='grapes'?' (optional — leave blank if not yet assigned)':' (optional)')),
@@ -4329,15 +4341,16 @@ null /* GGN, PH code, Farm code, Net weight moved to header — removed from sti
           ce('span',null,ce('b',{style:{fontSize:14}},'Still sampling ',ce('span',{lang:'ar',dir:'rtl',style:{color:'var(--text3)',fontWeight:400,fontSize:'.92em',display:'inline-block'}},'لسه فيه عينات')),
             ce('span',{style:{display:'block',fontSize:12,color:'var(--text2)',marginTop:1}},still?'Saves with no decision. Untick when sampling is finished, to Accept or Reject.':'More samples will be added later'))),
         !still&&ce('div',{style:{fontSize:12,color:'var(--text3)',marginBottom:10}},'Auto-suggested: ',ce('strong',{style:{color:autoDec==='A'?'var(--green)':'var(--red)'}},autoDec==='A'?'Accept (A)':'Reject (R)')),
-        (decision==='SA'||decision==='SR')&&ce('div',{style:{fontSize:12,margin:'0 0 10px',padding:'8px 10px',borderRadius:6,background:'var(--bg2)',color:decision==='SA'?'#6a10b0':'var(--red)'}},
+        (decision==='SA'||decision==='SR')&&!(vrOn()&&window.VisionReject.decisionLock(batch))&&ce('div',{style:{fontSize:12,margin:'0 0 10px',padding:'8px 10px',borderRadius:6,background:'var(--bg2)',color:decision==='SA'?'#6a10b0':'var(--red)'}},
           '\u2605 Board decision: '+decisionText()+' \u2014 kept when you save. Pick A or R only to override it.'),
-        (function(){var _lk=vrOn()?window.VisionReject.decisionLock(batch):null;return _lk?ce('div',{style:{fontSize:12,margin:'0 0 10px',padding:'8px 10px',borderRadius:6,background:'var(--amber-bg)',border:'1px solid var(--amber-border)',color:'#7a4a10'}},'\uD83D\uDD12 '+_lk):null;})(),
+        vrOn()&&batch&&window.VisionReject.LockNote({batch:batch}),
         ce('div',{className:'decision-bar',style:(still||(vrOn()&&window.VisionReject.decisionLock(batch)))?{opacity:.55,pointerEvents:'none'}:null},
           ce('button',{disabled:still,className:'decision-btn decision-a'+(decision==='A'?' sel':''),onClick:function(){setDecision('A');setIsDirty(true);}},
             'A — Accept',ce('div',{style:{fontSize:11,fontWeight:400,marginTop:2,opacity:.8}},'Average totals within limits')),
           ce('button',{disabled:still,className:'decision-btn decision-r'+(decision==='R'?' sel':''),onClick:function(){setDecision('R');setIsDirty(true);}},
             'R — Reject',ce('div',{style:{fontSize:11,fontWeight:400,marginTop:2,opacity:.8}},'Threshold exceeded or critical found'))
-        )
+        ),
+        rep&&rep.decisionNote(decision)
       ),
       /* Rejection flow: reason + evidence panel (only when this save needs it) */
       vrOn()&&decision==='R'&&window.VisionReject.needsPanel((batch||sGrpSession[0])?{id:batch?batch.id:sGrpSession[0]}:null,'R')&&window.VisionReject.RejectPanel({value:rejVal,onChange:setRejVal,seasonId:config.activeSeasonId,cropId:cropId,packhouseId:packhouse&&packhouse.id,showErrors:validErrs.length>0,onDirty:function(){setIsDirty(true);}}),
@@ -5058,10 +5071,14 @@ function FGView(props){
   var stateMissing=useState(false); var showMissing=stateMissing[0]; var setShowMissing=stateMissing[1];
   /* potatoes: linked second inspections + recycled bags (pivots.js links); null for orchards */
   var PL=PV&&PV.links||null; var sPLt=useState(0);
+  /* a rejected lot inspected again (rejection_v2.js): the inspector's own decision, and the tags on orchards rows (potatoes have theirs) */
+  var LA=vrOn()&&window.VisionReject.lots||null; var LR=PV?null:LA;
   function stText(b){return b.status==='Pending'?'Still sampling':b.status;}
-  function plStatus(id,node,how){return PL&&PL.status?PL.status(id,node,how):how?node:stillNote(sStillD[0][id],node);}
+  function plStatus(id,node,how){return PL&&PL.status?PL.status(id,node,how):(function(){var n=how?node:stillNote(sStillD[0][id],node);return LR?LR.status(id,n,how):n;})();}
   React.useEffect(function(){return PL?PL.watch(function(){sPLt[1](function(n){return n+1;});}):undefined;},[cropId]);
   React.useEffect(function(){if(PL)PL.load();},[cropId,props.batches]);
+  React.useEffect(function(){return LA?LA.watch(function(){sPLt[1](function(n){return n+1;});}):undefined;},[cropId]);
+  React.useEffect(function(){if(LA&&cropId!=='grapes')LA.load();},[cropId,props.batches]);
   /* orchards: samples of the inspections still being sampled (potatoes load their own in pivots.js) */
   var sStillD=useState({});var stillIds=PV?'':(props.batches||[]).filter(function(b){return b.status==='Pending'&&(b.crop===cropId||(b.crop||'').toLowerCase()===(cropId||'').toLowerCase());}).map(function(b){return b.id;}).sort().join(',');
   React.useEffect(function(){if(!stillIds){sStillD[1]({});return;}var live=true;
@@ -5099,7 +5116,7 @@ function FGView(props){
       if(!map[key]){map[key]={lotKey:key,units:[]};order.push(key);}
       map[key].units.push(b);
     });
-    return order.map(function(k){if(PL)map[k].units=PL.order(map[k].units);return map[k];});
+    return order.map(function(k){if(PL||LR)map[k].units=(PL||LR).order(map[k].units);return map[k];});
   }
   function buildContainerGroups(unitRows){
     /* Unassigned first, then sorted container numbers */
@@ -5630,11 +5647,11 @@ function FGView(props){
                             ? ce('div',null,
                                 ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:11,color:'var(--text)',fontWeight:500}},cont),
                                 (cropId==='mango'||cropId==='citrus')&&!useContGroups&&mangoContLots[cont]&&Object.keys(mangoContLots[cont]).length>1&&ce('span',{title:'This container also carries another lot',style:{marginLeft:5,fontSize:9,background:'#fff3e0',color:'#b06010',border:'1px solid #e8c87a',borderRadius:8,padding:'0 5px',fontWeight:600,verticalAlign:'middle'}},'shared'),
-                                ce('div',{style:{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--text3)',marginTop:1}},b.id)
+                                ce('div',{style:{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--text3)',marginTop:1}},b.id),LR&&LR.tag(b)
                               )
                             : ce('div',null,
                                 ce('span',{className:'badge badge-warn',style:{fontSize:10}},'No container'),
-                                ce('div',{style:{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--text3)',marginTop:1}},b.id)
+                                ce('div',{style:{fontFamily:'var(--font-mono)',fontSize:10,color:'var(--text3)',marginTop:1}},b.id),LR&&LR.tag(b)
                               )
                         )
                       ),
@@ -5651,7 +5668,7 @@ function FGView(props){
                       ce('td',{style:{fontSize:12,color:'var(--text2)',whiteSpace:PV?'nowrap':undefined}},b.date),
                       ce('td',{style:{fontFamily:'var(--font-mono)',fontSize:12}},PV?PV.listing.brixCell(b):(b.brix?(parseFloat(b.brix).toFixed(1)+'\u00b0Bx'):'—')),
                       ce('td',null,ce('span',{style:{fontFamily:'var(--font-mono)',fontSize:13,fontWeight:600,color:b.totalDefect>10?'var(--red)':b.totalDefect>5?'var(--amber)':'var(--green)'}},b.totalDefect.toFixed(1)+'%')),
-                      ce('td',null,plStatus(b.id,decisionBadge(b.decision),'mute')),
+                      ce('td',null,plStatus(b.id,decisionBadge(LA?LA.decision(b):b.decision),'mute')),
                       ce('td',null,plStatus(b.id,vrOn()?window.VisionReject.StatusLabel({batch:b,fallback:ce(StatusBadge,{s:stText(b)})}):ce(StatusBadge,{s:stText(b)}))),
                       ce('td',null,ce('div',{style:{display:'flex',gap:4}},
                         ce('button',{className:'btn btn-secondary btn-sm',onClick:function(bid){return function(e){e.stopPropagation();setEditBatch(batches.find(function(x){return x.id===bid;}));setSel(null);};}(b.id)},'Edit'),
@@ -5723,7 +5740,7 @@ function FGView(props){
         }),
         ce('div',{className:'dp-hdr'},
           ce('div',null,
-            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,PL&&PL.titleTag&&PL.titleTag(selB.id)),
+            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,(PL||LR)&&(PL||LR).titleTag&&(PL||LR).titleTag(selB.id)),
             ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},(PV?PV.listing.varietyText(selB):selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:''))+(cropId!=='grapes'?(selB.lot?' · LOT '+selB.lot:' · No LOT'):''))
           ),
           ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕')
@@ -5928,7 +5945,7 @@ function FGView(props){
         }),
         ce('div',{className:'dp-hdr'},
           ce('div',null,
-            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,PL&&PL.titleTag&&PL.titleTag(selB.id)),
+            ce('div',{style:{fontWeight:600,fontSize:14}},selB.id,(PL||LR)&&(PL||LR).titleTag&&(PL||LR).titleTag(selB.id)),
             ce('div',{style:{fontSize:11,color:'var(--text3)',marginTop:2}},(PV?PV.listing.varietyText(selB):selB.variety+(selB.variety2&&selB.varietyType==='mixed'?' + '+selB.variety2:''))+(cropId!=='grapes'?(selB.lot?' \u00b7 LOT '+selB.lot:' \u00b7 No LOT'):''))
           ),
           ce('span',{style:{display:'inline-flex',gap:6,alignItems:'center'}},visionDetailNav(),ce('button',{className:'btn btn-secondary btn-sm',onClick:function(){setSel(null);}},'✕'))
@@ -18396,6 +18413,10 @@ function App(){
     var m=(rawMsg||'').toLowerCase();
     var noun=isEditMode?'your changes are':'your data is';
     if(isNetErr(m)) return 'RETRY:No answer from the server. '+(isEditMode?'Your changes are':'Your data is')+' still here. Check your connection and tap Save again.';
+    /* Refusals from the rejection flow: say what happened, trying again cannot help. */
+    if(/the decision on \S+ is final/.test(m)) return 'RETRY:Not saved. The final decision on this inspection was already made, so Accept and Reject are locked. Refresh the page, open the inspection again, then make your other changes.';
+    if(/is in qc review/.test(m)) return 'RETRY:Not saved. This inspection is in QC review, so its decision can only change on the review page. Refresh the page, open the inspection again, then make your other changes.';
+    if(/was already inspected again in/.test(m)) return 'RETRY:Not saved. '+String(rawMsg).replace(' Nothing was saved: check that inspection first.',' Check that inspection first.');
     if(m.indexOf('duplicate key')>=0||m.indexOf('already exists')>=0){
       return 'RETRY:Save was blocked by a record conflict on the server \u2014 '+noun+' still here. Please contact support before retrying.';
     }
